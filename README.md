@@ -26,7 +26,7 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 ### 1. 통일 메모리 Roofline (CPU NEON · Accelerate · Metal GPU)
 - **DRAM 대역폭 수렴 (128 MB/배열)**: CPU STREAM 최대 **`142.81 GB/s`** (`stream_scale`, 2T) vs Metal GPU STREAM 최대 **`148.88 GB/s`** (`gpu_stream_triad`, `GPU_TS`).
 - **연산 피크**:
-  - CPU NEON FP32 FMA 피크 (12T, 24-스트림·동적 작업 분배): **`986.0 GFLOP/s`** (`audit_r1~r3` 중앙값, CV `0.85%`; 1T `127.3`)
+  - CPU NEON FP32 FMA 피크 (12T, 24-스트림·동적 작업 분배): **`994.7 GFLOP/s`** (`clean_r1~r3` 중앙값, CV `0.43%`; 1T `127.4`)
     - 기존 `neon_fp32_fma_peak`의 `611.93 GFLOP/s`(v2)는 피크가 아니다. 스레드마다 같은 양을 주고 가장 느린 E 코어를 기다리며, 12-스트림이라 1T도 파이프를 다 채우지 못한다. 아래 재현성·전력 표의 NEON 값은 이 고정 작업량 커널 기준이다.
   - CPU Accelerate `cblas_sgemm` (`MT`, `N=1024`): **`2183.60 GFLOP/s`**
   - Metal GPU 커스텀 MSL `gpu_fp32_fma_peak`: **`3791.60 GFLOP/s`** (`full_ext` `4279.79`)
@@ -48,21 +48,21 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 
 - **참고**: 비율(`39%/61%` 등)은 `cpu_med / (cpu_med + gpu_med)` 기준이며, `Combined BW` 열은 `median(c_i + g_i)` 값이므로 두 수치 사이에 소폭 차이(`-1.68 ~ +0.72 GB/s`)가 있음. `1 MB` 청크 종료 시점에만 측정 플래그를 검사하므로 최악 경계 오차는 약 `1~2%`.
 
-### 3. Accelerate (`cblas_sgemm`) 동시 실행: 포화와 작업셋 효과 (`audit_r1~r3`, `N=3` 중앙값)
-- `BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`는 macOS `vecLib`의 **스레드 로컬 설정**이므로 워커 스레드 안에서 호출한다. 원본: `m6-arch-bench/results/roofline_cpu_audit_r{1,2,3}.{csv,jsonl}`.
+### 3. Accelerate (`cblas_sgemm`) 동시 실행: 포화와 작업셋 효과 (`clean_r1~r3`, `N=3` 중앙값)
+- `BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`는 macOS `vecLib`의 **스레드 로컬 설정**이므로 워커 스레드 안에서 호출한다. 원본: `m6-arch-bench/results/roofline_cpu_clean_r{1,2,3}.{csv,jsonl}` (`git_commit=ad75b93`, `git_dirty=false`).
 
 | `N` (작업셋/스레드) | 1T | 2T | 3T | 4T | 6T | 8T | 12T |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `256` (0.75 MB) | `1726` | `1904` | `1836` | `1887` | `1881` | `2187` | `2158` |
-| `512` (3 MB) | `1746` | `1981` | `1933` | `1971` | `1945` | `2225` | `2171` |
-| `1024` (12 MB) | `1946` | `1991` | `1124` | `838` | `648` | `969` | `930` |
+| `256` (0.75 MB) | `1733` | `1887` | `1834` | `1880` | `1877` | `2191` | `2149` |
+| `512` (3 MB) | `1746` | `1986` | `1932` | `1970` | `1831` | `2198` | `1944` |
+| `1024` (12 MB) | `1949` | `1949` | `1023` | `764` | `593` | `890` | `883` |
 
 (단위 GFLOP/s, 합산 처리량)
 
 - **포화**: 모든 `N`에서 스레드를 늘려도 1T의 `1.3배`를 넘지 못한다. 코어별 독립 유닛이 아닌 공유 행렬 유닛이라는 가설과 부합한다 *(정확한 백엔드는 하드웨어 카운터 부재로 미검증)*.
-- **감소**: `3T` 이상의 급락은 `N=1024`에서만 나타나므로 행렬 유닛 직렬화로 설명할 수 없다. 스레드당 12 MB 작업셋의 캐시/메모리 압박이 유력하나 직접 원인은 미규명이다.
-- `MULTI_THREADED`의 `eff_cpu_threads` (`getrusage`)는 `N=1024~4096`에서 `1.94~1.99`다.
-- `N=1024` 다중 스레드의 절대값은 실행 조건에 민감하다. 단독 스위트로 1회 실행한 `accel_fix`에서는 `3T 1739`, `6T 965`, `12T 1328`이었다(감소 경향은 동일).
+- **감소**: 다중 스레드에서의 급락은 `N=1024`에서만 나타나므로 행렬 유닛 직렬화로 설명할 수 없다. 스레드당 12 MB 작업셋의 캐시/메모리 압박이 유력하나 직접 원인은 미규명이다.
+- `MULTI_THREADED`의 `eff_cpu_threads` (`getrusage`)는 `N=1024~4096`에서 `1.95~1.99`다.
+- `N=1024` 다중 스레드의 절대값은 실행 조건에 민감하다. `clean` 3회의 CV는 `2T 21%`, `3T 18%`, `4T 14%`이며, `2T`도 한 번은 `1320`으로 떨어졌다. 단독 스위트로 1회 실행한 `accel_fix`에서는 `3T 1739`, `6T 965`, `12T 1328`이었다(감소 경향은 동일).
 - *(무효 데이터: `full_ext`/`v2`/`v3`/`pm_v3`의 `accelerate_sgemm_parallel`과 `accelerate_sgemm_st` 행은 메인 스레드에만 설정을 적용해 실제로는 멀티스레드로 동작했다. `_st` 행의 `eff_cpu_threads=1.0`은 측정값이 아닌 상수였고, `accel_fix`의 `_st` 행 중 점유 스피너가 있는 행은 스피너의 CPU 시간이 섞였다. 원본 CSV/JSONL은 보존하고, 요약과 Roofline 그림에서는 무효로 표시하거나 제외했다.)*
 
 ### 4. 비단조 L1D/L2 계층 지문 & QoS 격리 (`cpu_tiers_bench` `v2`)
@@ -79,7 +79,7 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 - 상세 분석: [reproducibility_and_thermal_v3.md](m6-arch-bench/results/reproducibility_and_thermal_v3.md) / [reproducibility_v3.csv](m6-arch-bench/results/reproducibility_v3.csv)
 - 메타데이터: `git_commit=ee503a0`, `AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
 
-- **절차 위반 고지**: [PLAN.md](m6-arch-bench/PLAN.md) 7.1은 클린 커밋 실행을 요구하지만 `v3_r1~r3`와 `thermal_v3`는 `git_dirty=true`에서 실행됐다. 따라서 실행 바이너리의 소스를 커밋만으로 특정할 수 없다. `audit_r1~r3`도 `git_dirty=true`다.
+- **절차 위반 고지**: [PLAN.md](m6-arch-bench/PLAN.md) 7.1은 클린 커밋 실행을 요구하지만 `v3_r1~r3`와 `thermal_v3`는 `git_dirty=true`에서 실행됐다. 따라서 실행 바이너리의 소스를 커밋만으로 특정할 수 없다. 3절과 NEON 피크의 기준값은 클린 커밋에서 다시 잰 `clean_r1~r3`이며, 커밋 전 예비 측정인 `audit_r1~r3`(`git_dirty=true`)도 보존한다.
 
 ### 핵심 지표 재현성 (중앙값·변동계수 CV%)
 | Metric | Mean | Std | CV (%) |
