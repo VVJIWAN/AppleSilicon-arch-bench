@@ -1,0 +1,16 @@
+# Build outputs & binaries
+**/build/
+*.o
+*.dSYM/
+
+# Python caches
+**/__pycache__/
+*.py[cod]
+
+# macOS metadata
+.DS_Store
+
+# Smoke dry-runs, local process logs, and raw powermetrics dumps
+m6-arch-bench/results/*smoke*
+m6-arch-bench/results/*.log
+m6-arch-bench/results/*.plist

@@ -1,0 +1,144 @@
+# `m6-arch-bench` 실험 설계 및 방법론 (`PLAN.md`)
+
+Apple M6(32GB 통일 메모리, macOS 27.3.1) 3-계층 비대칭 CPU 토폴로지(`Super` / `Performance` / `Efficiency`)와 통일 메모리 Roofline 특성을 측정하기 위한 벤치마크 설계서다. 본 문서는 **사전 확인된 사실**, **측정 기반 추론 규칙**, **설계 가정**, **미검증/한계 범위**를 분리해 기술한다.
+
+---
+
+## 1. 사전 확인된 하드웨어 및 도구체인 토폴로지 (`sysctl` 실측)
+
+시작 시점에 `sysctl`, `pmset`, `clang`, `python3`로 직접 확인한 값:
+
+| 항목 | 실측값 | 비고 |
+| --- | --- | --- |
+| SoC (`machdep.cpu.brand_string`) | `Apple M6` | `hw.cpufamily=1829554956`, `hw.cpusubfamily=2` |
+| OS (`kern.osproductversion`) | `27.3.1` | `arm64-apple-darwin27.3.0` |
+| 통일 메모리 (`hw.memsize`) | `34,359,738,368` B (32 GiB) | `hw.memsize_usable=33,743,880,192` B |
+| 논리/물리 코어 (`hw.ncpu`) | `12` (`hw.nperflevels=3`) | SMT 없음 (`physicalcpu == logicalcpu`) |
+| 캐시라인 / 타임베이스 | `128` B / `24,000,000` Hz | `mach_timebase_info`로 ns 환산 |
+| `perflevel0` (`Super`) | `2` cores, L1I=`192` KB, L1D=`128` KB, L2=`20` MB | `cpusperl2=2`, `sharesl2=2` |
+| `perflevel1` (`Performance`) | `4` cores, L1I=`128` KB, L1D=`64` KB, L2=`20` MB | `cpusperl2=4`, `sharesl2=1` |
+| `perflevel2` (`Efficiency`) | `6` cores, L1I=`160` KB, L1D=`96` KB, L2=`8` MB | `cpusperl2=6`, `sharesl2` 키 미노출 (`N/A`) |
+| 컴파일러 / 프레임워크 | Apple clang `21.0.0` (CommandLineTools) | `Metal`, `MPS`, `Accelerate` 링크 가능 |
+| 오프라인 Metal 컴파일러 | `xcrun metal` 미설치 | MSL 커널은 런타임 `newLibraryWithSource:`로 컴파일 |
+| 분석 환경 | Python `3.12.16`, `numpy 2.5.5`, `matplotlib 3.11.2` | |
+
+> **핵심 토폴로지 단서 (비단조적 L1D 크기)**:
+> M6의 L1D 캐시 크기가 성능 계층 순으로 단조롭지 않다:
+> **Performance (`64 KB`) < Efficiency (`96 KB`) < Super (`128 KB`)**.
+> 또한 L2는 **Efficiency (`8 MB`) vs Super/Performance (`20 MB`)**로 갈린다.
+> 따라서 Pointer Chasing 지연시간 곡선의 L1D/L2 계단 경계와 단일 스레드 연산 처리량/지연시간을 결합하면 `sudo powermetrics` 없이도 계층 배치를 강하게 추론할 수 있다.
+
+---
+
+## 2. macOS 스케줄링 제약 및 계층 배치 추론(Triangulation) 방법론
+
+macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하드웨어 코어 고정을 지원하지 않는다(`THREAD_AFFINITY_POLICY`도 P/E/S 클러스터 지정 용도로 보장되지 않음). 본 프로젝트는 어떤 스레드도 "특정 코어에 고정됐다"고 가정하지 않는다.
+
+대신 새 `pthread`에서 `pthread_set_qos_class_self_np(qos, 0)`으로 5가지 QoS 힌트를 적용하고, **`sudo powermetrics` 없이도 아래 3가지 독립 신호를 교차 검증(Triangulation)**한다.
+
+| QoS 클래스 | 상수 | 역할(스케줄러 힌트) |
+| --- | --- | --- |
+| `USER_INTERACTIVE` | `QOS_CLASS_USER_INTERACTIVE` | 최고 우선순위(반응성 작업, S 우선 배치 기대) |
+| `USER_INITIATED` | `QOS_CLASS_USER_INITIATED` | 사용자 요청 계산 작업 |
+| `DEFAULT` | `QOS_CLASS_DEFAULT` | 기본 우선순위 |
+| `UTILITY` | `QOS_CLASS_UTILITY` | 장기 실행 백그라운드성 유틸리티 |
+| `BACKGROUND` | `QOS_CLASS_BACKGROUND` | 최저 우선순위(E 클러스터 제한 배치 기대) |
+
+### 3-신호 교차 추론 규칙 (`analysis/analyze_results.py`)
+1. **캐시 경계 지문 (`cache_pointer_chase`, 16 KB ~ 32 MB)**:
+   - 128 B 캐시라인 단위 슬롯에 결정적 시드의 **Sattolo 단일 순환 랜덤 순열**을 적용해 공간 프리페처를 억제한다.
+   - 기준선(`16 KB`, `32 KB` 중앙값) 대비 `ns_per_hop`이 `1.5x` 이상 처음 뛰어오르는 작업셋 크기를 L1D 초과 경계로 판정:
+     - `48~80 KB` 부근 급등(≤64 KB 수용) → `Performance` 후보
+     - `96~128 KB` 부근 급등(≤96 KB 수용) + `>8 MB` L2 급등 → `Efficiency` 후보
+     - `>128 KB` 급등 + `>20 MB` L2 급등 → `Super` 후보
+   - 참고: 단일 스레드 측정 중 OS가 스레드를 클러스터 간 마이그레이션하면 중간 형태/높은 IQR이 나타날 수 있으므로 IQR을 반드시 병기한다.
+2. **단일 스레드 연산 비율 (`single_dep_latency`, `single_indep_throughput`)**:
+   - `USER_INTERACTIVE` 기준 `1.00x` 정규화.
+   - 직렬 의존성(`dep_fp32_fma`, `dep_int_shiftxor`) 지연시간은 주로 클럭 주파수/파이프라인 레이턴시 차이를, 12-way 독립 스트림(`indep_fp32_fma` NEON, `indep_int64_alu`) 처리량은 실행 유닛 폭 × 클럭 차이를 반영한다.
+3. **스레드 수 스윕 변곡점 (`thread_sweep`, `T ∈ {1, 2, 3, 4, 6, 8, 10, 12}`)**:
+   - `USER_INTERACTIVE`에서 `T=1→2` (S 2코어), `T=3→6` (P 4코어 유입), `T=7→12` (E 6코어 유입) 구간의 한계 처리량 기울기(`ΔGFLOP/s / Δthreads`) 감소로 **S → P → E spillover** 변곡점을 확인한다.
+   - `BACKGROUND`에서 `T=6` 이후 포화 여부를 확인해 E-클러스터 격리 동작을 점검한다.
+
+선택적으로 `sudo powermetrics --samplers cpu_power,gpu_power -f plist` 권한이 있는 환경에서는 `analysis/parse_powermetrics.py`로 클러스터 거주율·평균 주파수(MHz)·전력(mW)을 파싱해 위 추론과 교차 검증할 수 있다. 기본 실행에서는 해당 필드를 **`N/A` (CSV/MD) / `null` (JSON/JSONL)**로 남긴다.
+
+---
+
+## 3. 실험 매트릭스
+
+### 3.1 `cpu_tiers/cpu_tiers_bench.c`
+1. **Exp 1A `single_dep_latency`**: 5개 QoS × {`dep_fp32_fma`, `dep_int_shiftxor`}. 컴파일러 LCG 거듭제곱 축약 방지를 위해 정수 체인은 `x ^= (x >> 31); x += addend;` 형태와 volatile-loaded 입력·출력 sink를 사용한다.
+2. **Exp 1B `single_indep_throughput`**: 5개 QoS × {`indep_fp32_fma` (12x `float32x4_t` `vfmaq_f32`), `indep_int64_alu` (12x `uint64_t` shift-xor-add)}.
+3. **Exp 1C `cache_pointer_chase`**: 5개 QoS × 20개 작업셋 (`16KB, 32KB, 48KB, 64KB, 80KB, 96KB, 112KB, 128KB, 160KB, 192KB, 256KB, 512KB, 1MB, 4MB, 8MB, 12MB, 16MB, 20MB, 24MB, 32MB`). 128B 정렬/스트라이드, 16x unrolled pointer chase.
+4. **Exp 1D `thread_sweep`**: 4개 QoS (`USER_INTERACTIVE`, `DEFAULT`, `UTILITY`, `BACKGROUND`) × `T ∈ {1, 2, 3, 4, 6, 8, 10, 12}`. QoS 적용 후 원자적 ready/start 배리어로 동시 출발시켜 `total_gflops`와 `max_thread_ms`를 측정.
+5. **Exp 1E `mixed_interference`**:
+   - 전경(victim): `USER_INTERACTIVE` 1스레드·2스레드 × {`dep_fp32_fma`, `indep_fp32_fma`, `chase_16mb`}.
+   - 배경(aggressor): `bg_none`, `bg_e6_compute` (`BACKGROUND` 6T), `bg_e6_stream` (`BACKGROUND` 6T × 64MB 스트리밍), `bg_p4_compute` (`USER_INITIATED` 4T), `bg_p4_stream` (`USER_INITIATED` 4T × 64MB 스트리밍).
+   - 계산 배경 vs 스트리밍 배경을 분리해 스케줄러 경합과 공유 L2/SLC/DRAM 대역폭 경합을 구분한다.
+
+### 3.2 `roofline/` (CPU & Metal GPU 통일 메모리 Roofline)
+공통 CSV/JSONL 스키마:
+`run_id,timestamp,mode,backend,kernel,qos,threads,problem_size,bytes_per_iter,flops_per_iter,arithmetic_intensity,time_median_ms,time_iqr_ms,bandwidth_median_gbps,bandwidth_iqr_gbps,gflops_median,gflops_iqr,git_commit,git_dirty,ac_power,low_power_mode,swap_used_start_mb,swap_used_end_mb,freq_mhz,power_mw`
+
+1. **CPU (`roofline/roofline_cpu_bench.c`, `-O2 -DACCELERATE_NEW_LAPACK -framework Accelerate`)**:
+   - STREAM-style 대역폭(`copy`, `scale`, `add`, `triad`) × `threads ∈ {1, 2, 6, 12}` (`smoke`: 32 MB/배열, Triad 총 96 MB > L2 합; `full`: 128 MB/배열, Triad 총 384 MB).
+   - NEON `vfmaq_f32` 레지스터 상주 FP32 피크 커널 × `threads ∈ {1, 2, 6, 12}`.
+   - Accelerate `cblas_sgemm` (`smoke`: `N ∈ {256, 512, 1024}`; `full`: `N ∈ {256, 512, 1024, 2048, 4096}`). 필요 시 `--veclib-threads <k>`로 `VECLIB_MAXIMUM_THREADS`를 첫 BLAS 호출 이전에 설정 가능.
+2. **Metal GPU (`roofline/roofline_gpu_bench.m`, `-O2 -fobjc-arc -framework Metal -framework MetalPerformanceShaders`)**:
+   - `MTLResourceStorageModeShared` 버퍼에서 런타임 컴파일 MSL(`float4`) `gpu_stream_copy`, `gpu_stream_triad` 대역폭 측정.
+   - `MPSMatrixMultiplication` FP32 GEMM (`smoke`: `N ∈ {512, 1024, 2048}`; `full`: `N ∈ {512, 1024, 2048, 4096}`).
+   - `cmdBuf.GPUEndTime - cmdBuf.GPUStartTime` GPU 하드웨어 타임스탬프를 우선 사용(미지원·0일 경우 wall-clock fallback 및 표준 출력에 표시), 결과 버퍼 샘플 `isfinite()` 검사로 무효 실행/최적화를 방지.
+
+---
+
+## 4. 재현성·측정 위생(Hygiene) 프로토콜
+
+- **타이머**: `mach_absolute_time()` + `mach_timebase_info()` (128-bit 정수 연산으로 오버플로 방지).
+- **통계**: `--smoke`(워밍업 2회, 측정 5회), `--full`(워밍업 5회, 측정 15회). 평균 대신 **중앙값(`median`)**과 **사분위범위(`iqr = Q3 - Q1`)**, `min`, `max`를 기록.
+- **DCE 방지**: `volatile` 전역 싱크와 `__asm__ volatile("" : "+r"(v) :: "memory")` 배리어 병용.
+- **메타데이터 스냅샷**: 모든 실행에 `timestamp`(ISO-8601), `run_id`, `mode`, `git_commit`/`git_dirty`(비-git 디렉터리 시 `N/A`), `ac_power`, `low_power_mode`, `sysctl` 토폴로지 전체, `vm.swapusage` 시작·종료 스냅샷(`swap_used_start_mb`, `swap_used_end_mb`) 포함.
+- **결측치 원칙**: 미측정 항목(`freq_mhz`, `power_mw`, `perflevel2.sharesl2` 등)을 절대 `0`으로 채우지 않고 CSV/MD에는 `N/A`, JSON/JSONL에는 `null`로 기록.
+
+---
+
+## 5. 한계점 및 미검증 범위
+
+1. **하드웨어 카운터 부재**: `sudo powermetrics` 미실행 상태에서는 실제 코어 거주율, 클럭 주파수(MHz), 클러스터/GPU 전력(mW), 열 스로틀링 진입 시점을 직접 관측하지 못한다.
+2. **메모리 트래픽 회계 가정**: STREAM의 명목 바이트 수(`copy`/`scale`: 2×array, `add`/`triad`: 3×array)는 Apple Silicon 캐시 라인 Write-Allocate 및 SLC(System Level Cache) 적중률에 따른 실제 DRAM 트래픽과 차이가 날 수 있다.
+3. **Accelerate 내부 백엔드**: `cblas_sgemm`은 NEON 벡터 유닛 외에 Apple Matrix Coprocessor(AMX)를 사용할 수 있으므로, `neon_fp32_fma_peak` 수치와 `accelerate_sgemm` 수치를 동일 파이프라인 한계로 해석하면 안 된다.
+4. **스모크 테스트 한계**: `--smoke` 모드는 실행 가능성과 파이프라인 검증(10~30초)용이므로, 통계적 수렴·장시간 열 안정성(thermal steady-state)·대형 행렬(`N=4096`)·대형 스트림 버퍼(`128MB`/배열) 결과는 `--full` 본 실험 실행 전까지 **미검증**이다.
+5. **macOS TLB 및 백그라운드 데몬 노이즈**: `cache_pointer_chase` 대형 작업셋(16~32MB)에서는 16KB 페이지 기준 1,024~2,048 페이지를 순회하므로 L2 지연시간과 DTLB 미스 비용이 섞일 수 있다. 또한 GUI/시스템 데몬 활동에 따른 미세한 간섭은 통제되지 않는다.
+
+---
+
+## 6. 확장 실험 설계 (Phase 2: `full_ext`, 추가 실험 1~4)
+
+초기 `--full` 실측에서 확인된 공백을 해소하기 위해 다음 4가지 확장 실험을 추가한다.
+
+### 6.1 Exp 1F `occupancy_tier_probe` (`cpu_tiers/cpu_tiers_bench.c`)
+유휴 상태에서 단일 스레드 `BACKGROUND`까지 `Super`(128KB L1D)에 기회적 배치되는 현상을 우회해 `Performance`(64KB L1D, 20MB L2)와 `Efficiency`(96KB L1D, 8MB L2) 단독 지문을 포착한다.
+- 레지스터 상주(메모리 접근 0회) `USER_INTERACTIVE` NEON FMA 스피너 `K`개를 `5 ms` 선행 안정화시킨 뒤 프로브 스레드로 직렬/독립 연산 및 `16KB~32MB` 포인터 체이싱 수행:
+  - `occ0_ui`: `K=0`, 프로브=`USER_INTERACTIVE` (`Super` 기준)
+  - `occ2ui_init`: `K=2`, 프로브=`USER_INITIATED` (`Performance` 표적)
+  - `occ2ui_def`: `K=2`, 프로브=`DEFAULT`
+  - `occ2ui_bg`: `K=2`, 프로브=`BACKGROUND` (P 유휴 시 E 직행 여부 판별)
+  - `occ6ui_util`: `K=6`, 프로브=`UTILITY` (`Efficiency` 표적)
+
+### 6.2 Exp 1G `interference_breakdown` (`cpu_tiers/cpu_tiers_bench.c`)
+`bg_p4_stream` 하 전경 `USER_INTERACTIVE` `chase_16mb` 급등(+2044%)의 원인을 스케줄러 강등과 캐시/DRAM 경합으로 분해한다.
+- 배경(`bg_none`, `bg_p4_compute`, `bg_p4_stream`, `bg_e6_stream`) 하에서 전경 1T 포인터 체이싱 작업셋 8종(`32KB, 64KB, 80KB, 112KB, 256KB, 4MB, 16MB, 32MB`) 측정.
+- `32KB`(전 계층 L1D 적중), `80KB`(P 코어 강등 시 미스, S 코어면 적중), `4MB`(L2 적중), `16MB`/`32MB`(L2/SLC/DRAM 경합) 변화 패턴 비교.
+
+### 6.3 Exp 3A/3B Accelerate(AMX 추정) 스케일링 & GPU 순수 ALU/FP16 피크
+- **Exp 3A (`roofline/roofline_cpu_bench.c --suite accel_scale`)**:
+  - `BLASSetThreading(BLAS_THREADING_MULTI_THREADED)` vs `SINGLE_THREADED` 비교 및 `getrusage(RUSAGE_SELF)` 기반 실효 CPU 스레드 수(`eff_cpu_threads = Δ(ru_utime+ru_stime)/Δwall`) 기록.
+  - 점유 스피너 기반 단일 스레드 `cblas_sgemm` (`N=1024, 2048`) 계층별 측정 (`occ0_ui`, `occ2ui_init`, `occ2ui_bg`, `occ6ui_util`).
+  - `SINGLE_THREADED` 설정 후 `T ∈ {1, 2, 3, 4, 6, 8, 12}` 동시 독립 `cblas_sgemm`(`N=1024`) 실행으로 코어당 vs 클러스터당 AMX 확장성 판별.
+- **Exp 3B (`roofline/roofline_gpu_bench.m`)**:
+  - 런타임 MSL 커스텀 커널 `gpu_fp32_fma_peak`, `gpu_fp16_fma_peak` 추가(8x `float4`/`half4` 레지스터 상주 FMA).
+  - `MPSDataTypeFloat16` `mps_hgemm` 추가(`N=512..4096`).
+
+### 6.4 Exp 2A/2B/2C 통일 메모리 CPU ↔ GPU 동시 경합 (`roofline/coexec_bench.m`)
+- **Exp 2A `dual_stream_bw`**: 분리된 128MB×3 CPU 배열과 GPU `MTLResourceStorageModeShared` 버퍼를 동일 `[t0, t1]` 벽시계 창에서 동시 Triad 스트리밍(`cpu_bw + gpu_bw` 합산 상한 및 배분율 측정).
+- **Exp 2B `gpu_bg_vs_cpu_fg`**: GPU 백그라운드(`none`, `gpu_stream_triad`, `mps_sgemm_fp32`) 연속 실행 중 전경 CPU `USER_INTERACTIVE` 연산 및 `4MB/16MB/32MB` 체이싱 지연시간 측정.
+- **Exp 2C `cpu_bg_vs_gpu_gemm`**: CPU 백그라운드(`none`, `UI 2T`, `UI 6T`, `BG 6T` 스트리밍) 중 GPU `mps_sgemm`(`N=2048, 4096`) 처리량 저하율 측정.
+
