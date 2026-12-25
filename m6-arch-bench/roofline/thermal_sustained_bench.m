@@ -21,7 +21,8 @@
 #define CPU_CHUNK_ITERS 250000ULL
 #define CPU_CHUNK_FLOPS ((double)CPU_CHUNK_ITERS * 96.0) /* 24 MFLOP per chunk */
 
-static volatile float g_fp_mult = 1.00000012f;
+/* < 1 so v = v*m + a converges (to about 1..4) instead of overflowing to +Inf after ~7.4e8 iterations */
+static volatile float g_fp_mult = 0.9999f;
 static volatile float g_fp_add = 0.00000024f;
 
 static double read_swap_used_mb(void) {
@@ -39,6 +40,7 @@ typedef struct {
     _Atomic int *running;
     _Atomic int *stop;
     _Atomic uint64_t *chunks_done;
+    _Atomic int *error_flag;
 } cpu_burn_ctx_t;
 
 static void *cpu_burn_worker_fn(void *arg) {
@@ -66,7 +68,7 @@ static void *cpu_burn_worker_fn(void *arg) {
     float32x4_t s = vaddq_f32(vaddq_f32(vaddq_f32(v0, v1), vaddq_f32(v2, v3)),
                               vaddq_f32(vaddq_f32(v4, v5), vaddq_f32(v6, v7)));
     s = vaddq_f32(s, vaddq_f32(vaddq_f32(v8, v9), vaddq_f32(v10, v11)));
-    bench_do_not_optimize_f32(vgetq_lane_f32(s, 0) + vgetq_lane_f32(s, 3));
+    if (!isfinite(vaddvq_f32(s))) atomic_store_explicit(ctx->error_flag, 1, memory_order_release);
     return NULL;
 }
 
@@ -182,11 +184,11 @@ static void run_phase(const char *phase_name, int duration_sec,
                       id<MTLCommandQueue> queue, MPSMatrixMultiplication *mm,
                       MPSMatrix *matA, MPSMatrix *matB, MPSMatrix *matC,
                       float *out_ptr, size_t out_check_idx, double gpu_flops_per_dispatch,
-                      uint64_t campaign_t0, int *gpu_err_out) {
+                      uint64_t campaign_t0, int *err_out) {
     const bool run_cpu = cpu_threads > 0;
     pthread_t cpu_tids[CPU_THREADS];
     cpu_burn_ctx_t cpu_ctx;
-    _Atomic int cpu_running = 0, cpu_stop = 0;
+    _Atomic int cpu_running = 0, cpu_stop = 0, cpu_err = 0;
     _Atomic uint64_t cpu_chunks = 0;
 
     pthread_t gpu_tid;
@@ -198,6 +200,7 @@ static void run_phase(const char *phase_name, int duration_sec,
         cpu_ctx.running = &cpu_running;
         cpu_ctx.stop = &cpu_stop;
         cpu_ctx.chunks_done = &cpu_chunks;
+        cpu_ctx.error_flag = &cpu_err;
         for (int t = 0; t < cpu_threads; ++t) {
             pthread_create(&cpu_tids[t], NULL, cpu_burn_worker_fn, &cpu_ctx);
         }
@@ -262,12 +265,13 @@ static void run_phase(const char *phase_name, int duration_sec,
     if (run_cpu) {
         atomic_store_explicit(&cpu_stop, 1, memory_order_release);
         for (int t = 0; t < cpu_threads; ++t) pthread_join(cpu_tids[t], NULL);
+        if (err_out && atomic_load_explicit(&cpu_err, memory_order_acquire) != 0) *err_out = 1;
     }
     if (run_gpu) {
         atomic_store_explicit(&gpu_stop, 1, memory_order_release);
         pthread_join(gpu_tid, NULL);
-        if (gpu_err_out && atomic_load_explicit(&gpu_err, memory_order_acquire) != 0) {
-            *gpu_err_out = 1;
+        if (err_out && atomic_load_explicit(&gpu_err, memory_order_acquire) != 0) {
+            *err_out = 1;
         }
     }
 }
@@ -424,7 +428,7 @@ int main(int argc, char **argv) {
         }
 
         uint64_t t0 = bench_now_ns();
-        int gpu_err = 0;
+        int run_err = 0;
         printf("[thermal] device=%s mode=%s tag=%s phase_sec=%d cooldown=%us\n",
                gpu_name, opts.mode_name, opts.tag, phase_sec, cooldown_sec);
 
@@ -433,21 +437,21 @@ int main(int argc, char **argv) {
                 int c = xover_order[xover][i];
                 if (i > 0) sleep(cooldown_sec);
                 run_phase(conds[c].name, phase_sec, conds[c].cpu_threads, conds[c].gpu,
-                          queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+                          queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &run_err);
             }
         } else {
             run_phase("cpu_12t_neon_solo", phase_sec, CPU_THREADS, false,
-                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &run_err);
             sleep(cooldown_sec);
             run_phase("gpu_mps_fp32_solo", phase_sec, 0, true,
-                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &run_err);
             sleep(cooldown_sec);
             run_phase("soc_combined_cpu12t_gpu", phase_sec, CPU_THREADS, true,
-                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &run_err);
         }
 
-        if (gpu_err) {
-            fprintf(stderr, "[thermal] ERROR: GPU command failure detected during run.\n");
+        if (run_err) {
+            fprintf(stderr, "[thermal] ERROR: GPU command failure or non-finite CPU result detected during run.\n");
             return 5;
         }
 
