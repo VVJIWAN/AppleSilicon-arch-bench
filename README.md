@@ -58,6 +58,63 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
   - `bg_e6_stream` (`BACKGROUND` 6T 스트리밍): `32KB~4MB` 변화 `-0.6% ~ +1.4%`, `16MB` `+10.7%`.
   - `bg_p4_stream` (`USER_INITIATED` 4T 스트리밍): `80KB` `+71.2%`, `16MB` **`7.43 → 166.14 ns (+2135.7%)`**, `32MB` `31.57 → 165.88 ns (+425.5%)`.
 
+## 5. 독립 반복 재현성 (`N=3`, `v3_r1~r3`) & 180초 열/전력 예산 공유 (`v3`)
+
+- 상세 분석: [reproducibility_and_thermal_v3.md](m6-arch-bench/results/reproducibility_and_thermal_v3.md) / [reproducibility_v3.csv](m6-arch-bench/results/reproducibility_v3.csv)
+- 메타데이터: `git_commit=ee503a0` (`git_dirty=true`), `AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
+
+### 핵심 지표 재현성 (중앙값·변동계수 CV%)
+| Metric | Mean | Std | CV (%) |
+| --- | --- | --- | --- |
+| `dep_int_shiftxor (UI 1T)` | `0.631 ns` | `0.000` | **`0.04%`** |
+| `mps_sgemm FP32 (N=2048)` | `4868.2 GF/s` | `5.1` | **`0.10%`** |
+| `dep_fp32_fma (UI 1T)` | `0.654 ns` | `0.001` | **`0.18%`** |
+| `sweep UI T=2` | `214.5 GF/s` | `0.4` | **`0.19%`** |
+| `accelerate_sgemm_mt (N=2048)` | `2221.4 GF/s` | `8.3` | **`0.37%`** |
+| `coexec: solo GPU triad (256MB)` | `145.54 GB/s` | `0.57` | **`0.39%`** |
+| `sweep BG T=12` | `156.8 GF/s` | `0.7` | **`0.42%`** |
+| `mps_hgemm FP16 (N=2048)` | `20309.0 GF/s` | `161.6` | **`0.80%`** |
+| `neon_fp32_fma_peak (12T)` | `611.6 GF/s` | `5.0` | **`0.82%`** |
+| `chase_160KB (UI 1T)` | `2.443 ns` | `0.023` | **`0.94%`** |
+| `coexec: UI 6T + GPU combined` | `147.85 GB/s` | `1.49` | **`1.01%`** |
+| `accelerate_sgemm_par (T=12)` | `1424.6 GF/s` | `10.2` | **`0.72%`** |
+| `gpu_stream_triad (128MB)` | `148.07 GB/s` | `2.12` | **`1.43%`** |
+| `mixed bg_p4_stream chase_16MB` | `156.33 ns` | `8.83` | **`5.65%`** |
+| `mixed bg_e6_stream chase_16MB` | `10.95 ns` | `4.80` | `43.88%` *(r3 16.49ns 스파이크)* |
+
+### 180초 연속 부하 열 안정성 & SoC 전력 예산 공유 (`thermal_v3`)
+![Apple M6 Sustained Thermal & SoC Power-Budget Behavior (v3)](m6-arch-bench/results/thermal_sustained_v3.png)
+
+| Phase | Device | Burst Med (GF/s) | Tail Med (GF/s) | Tail/Burst | Combined/Solo |
+| --- | --- | --- | --- | --- | --- |
+| `cpu_12t_neon_solo` (60s) | CPU 12T | `700.2` | `689.7` | **`98.5%`** | `N/A` |
+| `gpu_mps_fp32_solo` (60s) | Metal GPU | `4633.9` | `4679.1` | **`101.0%`** | `N/A` |
+| `soc_combined_cpu12t_gpu` (60s) | CPU 12T | `618.9` | `602.3` | `97.3%` | **`87.3%`** |
+| `soc_combined_cpu12t_gpu` (60s) | Metal GPU | `4409.3` | `3552.6` | **`80.6%`** | **`75.9%`** |
+
+- 단독 60초 부하에서는 CPU(`98.5%`)·GPU(`101.0%`) 모두 사실상 스로틀링이 없음.
+- 그러나 **메모리 접근이 없는 12T CPU 레지스터 FMA**와 GPU `N=2048` FP32 GEMM을 동시에 60초 가동하면, **10~15초 부근부터 CPU가 `517~559 GF/s`로 일시 저하된 뒤 `602 GF/s` (`87.3%`)로 회복하는 동안 GPU는 `3553 GF/s` (`75.9%`)로 낮아지는 동적 SoC 패키지 열/전력 예산 재분배**가 관측됨.
+
+## 6. `sudo powermetrics` 하드웨어 Ground-Truth 교차 검증 (`pm_v3`, `Mac18,5`)
+
+- 상세 검증표/요약 JSON: [powermetrics_validation_pm_v3.md](m6-arch-bench/results/powermetrics_validation_pm_v3.md), [pm_v3_summary.json](m6-arch-bench/results/pm_v3_summary.json) (원본 `pm_v3.plist`는 `.gitignore` 제외)
+
+![Apple M6 powermetrics Hardware Telemetry (pm_v3)](m6-arch-bench/results/powermetrics_timeline_pm_v3.png)
+
+| Domain | CPU IDs | DVFM (MHz) | Avg / Peak Freq | Avg / Peak Active | Avg / Peak Power |
+| --- | --- | --- | --- | --- | --- |
+| `E-Cluster` | `0..5` (6C) | `972–2940` | `1558.8 / 2940.0` | `59.9% / 100.0%` | *(CPU 합산)* |
+| `PS-Cluster` | `6..11` (6C) | `1440–4788` | `4424.6 / 4787.9` | `97.9% / 100.0%` | *(CPU 합산)* |
+| `Metal GPU` | `GPU` | `502–1735` | `1493.6 / 1735.0` | `12.4% / 100.0%` | `0.89 / 19.50 W` |
+| `CPU Total` | `0..11` (12C) | `972–4788` | `N/A` | `N/A` | `9.49 / 23.25 W` |
+| **`Combined Package`** | `SoC` | `N/A` | `N/A` | `N/A` | **`10.38 / 26.04 W`** |
+
+- **비특권 추론과의 1:1 일치 검증**:
+  - 단일 스레드 `USER_INTERACTIVE` / 유휴 `BACKGROUND` 전수(E 유휴 1C 샘플 **35/35건**)가 **`cpu 6` (25건), `cpu 7` (10건)**에 집중됨 (`cpu 8..11`: 0건, 2C 쌍도 `(6,7)` 단독 10건, 평균 `3.60 W` @ `~4.79 GHz`).
+  - `par6_bg` 구간(`t=56..60s`)에서 **`Super (cpu 6-7)` 1코어 + `Efficiency (cpu 0-5)` 5코어** 활성으로 기록되어, 비특권 L1D 지문 추론(`par6_bg_t0` 128KB Super + `t1..t5` 96KB Efficiency)과 코어 단위까지 일치함.
+  - **물리 클러스터 및 패키지 상한**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. 피크 전력 합(`CPU 23.25 W + GPU 19.50 W = 42.75 W`) 대비 동시 최대 `combined_power`는 **`26.04 W`**로 하드웨어 패키지 전력 상한을 직접 확인함.
+  - **피크 전력 대비 효율(보수적 참고치, `pm_v3`)**: CPU NEON 12T `~26.7 GF/s/W`, GPU MPS FP32 `~250.1 GF/s/W`, GPU MPS FP16 **`~1049.4 GF/s/W`**.
+
 ## 빌드 및 재현 방법
 
 ```bash
@@ -73,9 +130,12 @@ python3 analysis/analyze_results.py --results-dir results --tag clean --out-dir 
 ```
 
 - **오프라인 Metal 컴파일러 불필요**: CommandLineTools 환경에서 런타임 `newLibraryWithSource:`로 MSL 커널을 컴파일합니다.
-- **선택적 하드웨어 카운터 검증**: `sudo powermetrics --samplers cpu_power,gpu_power -i 200 -f plist -o results/pm.plist` 실행 후 `python3 analysis/parse_powermetrics.py --input results/pm.plist`로 파싱할 수 있습니다.
+- **선택적 하드웨어 카운터 검증**: macOS `Terminal.app`에서 아래 한 줄을 실행하면 `powermetrics -f plist`와 벤치마크를 동시 수집하고 요약 JSON을 생성합니다(`.plist`는 `.gitignore`로 제외).
+  ```bash
+  ./m6-arch-bench/scripts/collect_powermetrics.sh pm_v3
+  ```
 
 ## 알려진 한계 및 미검증 항목
-- `sudo powermetrics` 미실행 상태이므로 `freq_mhz` / `power_mw` / 실제 클러스터 거주율은 모든 결과 파일에서 `N/A`(`null`)입니다.
-- `v2` 실행은 `git_commit=5289f69` / `git_dirty=true` 및 GUI 상주 프로세스 상태에서 수행된 단발 실행이며, 장시간(3~5분+) 열 스로틀링과 다중 프로세스 재시작 분산(CV)은 미검증입니다.
-- `par6_ui` 6개 동시 실행 시 `8 MB`에서 지연시간이 일제히 `~84 ns`로 상승한 현상은 6개 스레드 합산 `48 MB`의 공유 L2 압박과 DTLB 경합이 혼재된 결과로, 순수 단일 코어 L2 경계는 `occ0_ui` / 단일 스레드 곡선을 기준으로 해석해야 합니다.
+- 기본 비특권 CSV/JSONL 행의 `freq_mhz` / `power_mw`는 `N/A`(`null`)로 유지되며, 하드웨어 실측치는 별도 `sudo powermetrics` 동시 수집 리포트([powermetrics_validation_pm_v3.md](m6-arch-bench/results/powermetrics_validation_pm_v3.md))로 분리 검증함.
+- `powermetrics` 500 ms 샘플링 주기 특성상 1~3 ms 단발 커널의 단독 평균 전력은 분리되지 않으므로 `GF/s/W` 수치는 피크 도메인 전력 기준 보수적 참고치로 표기함.
+- `v2`/`v3`/`pm_v3` 실행은 GUI 상주 프로세스 상태에서 수행되었으며(`v3`/`pm_v3`는 `git_commit=ee503a0`, `git_dirty=true`), `par6_ui` 6T 동시 실행 시 `8 MB` 급등(`~84 ns`)은 6T 합산 `48 MB` 공유 L2 압박과 DTLB 경합이 혼재된 결과임.

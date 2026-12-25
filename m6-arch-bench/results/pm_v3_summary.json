@@ -1,0 +1,65 @@
+{
+  "hw_model": "Mac18,5",
+  "samples": 174,
+  "duration_sec": 87.0,
+  "cpu_power_mw": 9492.49919137931,
+  "gpu_power_mw": 891.4913383908046,
+  "ane_power_mw": 0.4232628735632184,
+  "combined_power_mw": 10384.415179310345,
+  "peak_cpu_power_mw": 23245.6,
+  "peak_gpu_power_mw": 19498.5,
+  "peak_ane_power_mw": 13.932,
+  "peak_combined_power_mw": 26041.0,
+  "clusters": {
+    "E-Cluster": {
+      "cpu_ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "dvfm_min_mhz": 972.0,
+      "dvfm_max_mhz": 2940.0,
+      "avg_freq_mhz": 1558.8253103448276,
+      "peak_freq_mhz": 2940.02,
+      "avg_active_pct": 59.93230272988506,
+      "peak_active_pct": 100.0
+    },
+    "PS-Cluster": {
+      "cpu_ids": [
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "dvfm_min_mhz": 1440.0,
+      "dvfm_max_mhz": 4788.0,
+      "avg_freq_mhz": 4424.5998850574715,
+      "peak_freq_mhz": 4787.93,
+      "avg_active_pct": 97.94197170804598,
+      "peak_active_pct": 100.0
+    }
+  },
+  "gpu": {
+    "dvfm_min_mhz": 502.0,
+    "dvfm_max_mhz": 1735.0,
+    "avg_active_freq_mhz": 1493.618846153846,
+    "peak_freq_mhz": 1735.0,
+    "avg_active_pct": 12.366062718390806,
+    "peak_active_pct": 100.0
+  },
+  "ps_exclusive_activation": {
+    "single_core_active_counts_e_idle": {
+      "6": 25,
+      "7": 10
+    },
+    "two_core_active_pairs_e_idle": {
+      "6,7": 10
+    },
+    "single_core_avg_cpu_power_mw": 3604.902857142857
+  }
+}

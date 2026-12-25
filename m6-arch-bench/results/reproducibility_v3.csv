@@ -1,0 +1,29 @@
+metric,unit,v3_r1,v3_r2,v3_r3,mean,median,std,cv_pct
+cpu_tiers: dep_fp32_fma (UI 1T),ns_per_op,0.6533,0.6531,0.6552,0.6539,0.6533,0.0012,0.18
+cpu_tiers: dep_int_shiftxor (UI 1T),ns_per_op,0.6309,0.6309,0.6313,0.6310,0.6309,0.0002,0.04
+cpu_tiers: indep_fp32_fma (UI 1T),gflops,114.0839,109.6221,109.3273,111.0111,109.6221,2.6652,2.40
+cpu_tiers: chase_128KB (UI 1T),ns_per_hop,1.3136,1.3425,1.3126,1.3229,1.3136,0.0170,1.29
+cpu_tiers: chase_160KB (UI 1T),ns_per_hop,2.4246,2.4689,2.4358,2.4431,2.4358,0.0230,0.94
+cpu_tiers: chase_16MB (UI 1T),ns_per_hop,7.4239,7.4390,7.5926,7.4851,7.4390,0.0934,1.25
+cpu_tiers: sweep UI T=2,total_gflops,214.2857,214.2409,214.9822,214.5029,214.2857,0.4157,0.19
+cpu_tiers: sweep UI T=6,total_gflops,437.4407,424.2400,422.7566,428.1457,424.2400,8.0837,1.89
+cpu_tiers: sweep UI T=12,total_gflops,580.0523,590.7650,573.5306,581.4493,580.0523,8.7017,1.50
+cpu_tiers: sweep BG T=12,total_gflops,157.5458,156.3645,156.4441,156.7848,156.4441,0.6603,0.42
+cpu_tiers: mixed bg_p4_stream chase_16MB,ns_per_hop,150.2625,152.2544,166.4582,156.3250,152.2544,8.8319,5.65
+cpu_tiers: mixed bg_e6_stream chase_16MB,ns_per_hop,8.2565,8.0926,16.4935,10.9475,8.2565,4.8036,43.88
+roofline_cpu: stream_scale max (128MB),GB/s,139.9316,143.9525,138.5652,140.8164,139.9316,2.8005,1.99
+roofline_cpu: stream_triad max (128MB),GB/s,135.0090,128.4978,137.4360,133.6476,135.0090,4.6220,3.46
+roofline_cpu: neon_fp32_fma_peak (12T),GFLOP/s,610.9076,607.0460,616.9425,611.6320,610.9076,4.9879,0.82
+roofline_cpu: accelerate_sgemm_mt (N=2048),GFLOP/s,2231.0188,2216.3998,2216.8288,2221.4158,2216.8288,8.3192,0.37
+roofline_cpu: accelerate_sgemm_par (T=2),GFLOP/s,2278.1951,2259.0847,2220.1233,2252.4677,2259.0847,29.5960,1.31
+roofline_cpu: accelerate_sgemm_par (T=12),GFLOP/s,1428.4294,1413.0272,1432.3761,1424.6109,1428.4294,10.2240,0.72
+roofline_gpu: gpu_stream_triad (128MB),GB/s,145.6448,148.9974,149.5601,148.0674,148.9974,2.1169,1.43
+roofline_gpu: gpu_fp32_fma_peak,GFLOP/s,4065.8503,4029.7588,3844.8764,3980.1618,4029.7588,118.5422,2.98
+roofline_gpu: gpu_fp16_fma_peak,GFLOP/s,8276.2143,8276.6712,7352.8222,7968.5693,8276.2143,533.2526,6.69
+roofline_gpu: mps_sgemm FP32 (N=2048),GFLOP/s,4872.7426,4862.6859,4869.2899,4868.2395,4869.2899,5.1100,0.10
+roofline_gpu: mps_hgemm FP16 (N=2048),GFLOP/s,20412.7362,20391.5358,20122.8333,20309.0351,20391.5358,161.6035,0.80
+coexec: solo GPU triad (256MB),GB/s,145.2513,145.1722,146.2016,145.5417,145.2513,0.5729,0.39
+coexec: UI 1T + GPU combined,GB/s,149.0491,146.1893,144.6121,146.6168,146.1893,2.2492,1.53
+coexec: UI 6T + GPU combined,GB/s,148.8718,148.5433,146.1388,147.8513,148.5433,1.4921,1.01
+coexec: UI 12T + GPU combined,GB/s,137.8821,142.4430,144.1423,141.4892,142.4430,3.2373,2.29
+coexec: BG 6T + GPU combined,GB/s,139.8600,138.9779,137.8328,138.8902,138.9779,1.0164,0.73

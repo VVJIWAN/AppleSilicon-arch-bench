@@ -13,15 +13,17 @@ CPU_TIERS_BIN := $(BUILD_DIR)/cpu_tiers_bench
 ROOFLINE_CPU_BIN := $(BUILD_DIR)/roofline_cpu_bench
 ROOFLINE_GPU_BIN := $(BUILD_DIR)/roofline_gpu_bench
 COEXEC_BIN := $(BUILD_DIR)/coexec_bench
+THERMAL_BIN := $(BUILD_DIR)/thermal_sustained_bench
 
-.PHONY: all cpu_tiers roofline_cpu roofline_gpu coexec check_py
+.PHONY: all cpu_tiers roofline_cpu roofline_gpu coexec thermal check_py
 
-all: $(CPU_TIERS_BIN) $(ROOFLINE_CPU_BIN) $(ROOFLINE_GPU_BIN) $(COEXEC_BIN)
+all: $(CPU_TIERS_BIN) $(ROOFLINE_CPU_BIN) $(ROOFLINE_GPU_BIN) $(COEXEC_BIN) $(THERMAL_BIN)
 
 cpu_tiers: $(CPU_TIERS_BIN)
 roofline_cpu: $(ROOFLINE_CPU_BIN)
 roofline_gpu: $(ROOFLINE_GPU_BIN)
 coexec: $(COEXEC_BIN)
+thermal: $(THERMAL_BIN)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -39,6 +41,10 @@ $(ROOFLINE_GPU_BIN): roofline/roofline_gpu_bench.m $(COMMON_SRC) $(COMMON_HDR) |
 $(COEXEC_BIN): roofline/coexec_bench.m $(COMMON_SRC) $(COMMON_HDR) | $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) -c $(COMMON_SRC) -o $(BUILD_DIR)/bench_common.o
 	$(CC) $(OBJCFLAGS) $(BUILD_DIR)/bench_common.o roofline/coexec_bench.m -o $@ $(LDFLAGS_METAL) -lpthread
+
+$(THERMAL_BIN): roofline/thermal_sustained_bench.m $(COMMON_SRC) $(COMMON_HDR) | $(BUILD_DIR)
+	$(CC) $(OBJCFLAGS) -c $(COMMON_SRC) -o $(BUILD_DIR)/bench_common.o
+	$(CC) $(OBJCFLAGS) $(BUILD_DIR)/bench_common.o roofline/thermal_sustained_bench.m -o $@ $(LDFLAGS_METAL) -lpthread
 
 check_py:
 	python3 -m py_compile analysis/analyze_results.py analysis/parse_powermetrics.py

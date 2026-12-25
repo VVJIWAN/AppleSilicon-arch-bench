@@ -1,0 +1,61 @@
+{
+  "run_id": "coexec_full_20261225T130141Z",
+  "timestamp": "2026-12-25T13:01:41Z",
+  "mode": "full",
+  "os_version": "27.3.1",
+  "cpu_brand": "Apple M6",
+  "hw_cpufamily": 1829554956,
+  "hw_cpusubfamily": 2,
+  "hw_ncpu": 12,
+  "hw_nperflevels": 3,
+  "hw_memsize": 34359738368,
+  "hw_memsize_usable": 33743880192,
+  "hw_cachelinesize": 128,
+  "hw_tbfrequency": 24000000,
+  "timebase_numer": 125,
+  "timebase_denom": 3,
+  "git_commit": "ee503a0",
+  "git_dirty": true,
+  "ac_power": "AC Power",
+  "low_power_mode": 0,
+  "swap_start": {"total_mb": 1024.00, "used_mb": 0.38, "avail_mb": 1023.62},
+  "swap_end": {"total_mb": 1024.00, "used_mb": 0.38, "avail_mb": 1023.62},
+  "freq_mhz": null,
+  "power_mw": null,
+  "powermetrics_note": "Not collected (sudo powermetrics disabled by default). Use analysis/parse_powermetrics.py optionally.",
+  "perflevels": [
+    {
+      "index": 0,
+      "name": "Super",
+      "physicalcpu": 2,
+      "logicalcpu": 2,
+      "l1icachesize": 196608,
+      "l1dcachesize": 131072,
+      "l2cachesize": 20971520,
+      "cpusperl2": 2,
+      "sharesl2": 2
+    },
+    {
+      "index": 1,
+      "name": "Performance",
+      "physicalcpu": 4,
+      "logicalcpu": 4,
+      "l1icachesize": 131072,
+      "l1dcachesize": 65536,
+      "l2cachesize": 20971520,
+      "cpusperl2": 4,
+      "sharesl2": 1
+    },
+    {
+      "index": 2,
+      "name": "Efficiency",
+      "physicalcpu": 6,
+      "logicalcpu": 6,
+      "l1icachesize": 163840,
+      "l1dcachesize": 98304,
+      "l2cachesize": 8388608,
+      "cpusperl2": 6,
+      "sharesl2": null
+    }
+  ]
+}

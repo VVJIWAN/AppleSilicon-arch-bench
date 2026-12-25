@@ -224,7 +224,7 @@ static void collect_git_info(bench_meta_t *meta) {
         if (buf[0] != '\0') {
             snprintf(meta->git_commit, sizeof(meta->git_commit), "%s", buf);
             char status_buf[512];
-            if (run_cmd_capture("git status --porcelain 2>/dev/null", status_buf, sizeof(status_buf))) {
+            if (run_cmd_capture("git status --porcelain -uno 2>/dev/null", status_buf, sizeof(status_buf))) {
                 trim_newline(status_buf);
                 snprintf(meta->git_dirty, sizeof(meta->git_dirty), "%s",
                          (status_buf[0] != '\0') ? "true" : "false");

@@ -142,3 +142,22 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 - **Exp 2B `gpu_bg_vs_cpu_fg`**: GPU 백그라운드(`none`, `gpu_stream_triad`, `mps_sgemm_fp32`) 연속 실행 중 전경 CPU `USER_INTERACTIVE` 연산 및 `4MB/16MB/32MB` 체이싱 지연시간 측정.
 - **Exp 2C `cpu_bg_vs_gpu_gemm`**: CPU 백그라운드(`none`, `UI 2T`, `UI 6T`, `BG 6T` 스트리밍) 중 GPU `mps_sgemm`(`N=2048, 4096`) 처리량 저하율 측정.
 
+---
+
+## 7. 재현성 검증 및 장시간 열/전력 예산 분리 설계 (Phase 3: `v3`)
+
+### 7.1 독립 반복 재현성 (`N=3` CV%)
+- 클린 소스 커밋(`git_status -uno`)에서 `--suite all` 전체 4개 바이너리를 독립 프로세스로 3회(`v3_r1`, `v3_r2`, `v3_r3`) 연속 실행한다.
+- [analyze_reproducibility_and_thermal.py](analysis/analyze_reproducibility_and_thermal.py)로 28개 핵심 지표의 `mean`, `median`, `std`, `cv_pct`를 산출한다.
+
+### 7.2 180초 3-페이즈 열 정상 상태 & SoC 전력 공유 (`roofline/thermal_sustained_bench.m`)
+1. `cpu_12t_neon_solo` (60초): CPU 12T 레지스터 상주 NEON FP32 FMA (DRAM 접근 0회).
+2. `gpu_mps_fp32_solo` (60초, 5초 쿨다운 후): GPU 더블버퍼 `MPSMatrixMultiplication` (`N=2048`, FP32).
+3. `soc_combined_cpu12t_gpu` (60초, 5초 쿨다운 후): CPU 12T 레지스터 FMA + GPU `N=2048` FP32 GEMM **동시** 연속 실행.
+   - CPU 스레드가 메모리를 건드리지 않으므로 Phase 3의 단독 대비 처리량 저하는 **메모리 경합이 아닌 SoC 패키지 열/전력 예산 공유** 효과를 분리 반영한다.
+
+### 7.3 선택적 하드웨어 카운터 검증 (`scripts/collect_powermetrics.sh`)
+- 비대화형 환경에서는 `sudo powermetrics`를 자동 실행하지 않고 `freq_mhz`/`power_mw`를 `N/A`(`null`)로 유지한다.
+- 사용자가 `Terminal.app`에서 [scripts/collect_powermetrics.sh](scripts/collect_powermetrics.sh)를 직접 실행하면 `powermetrics -f plist`와 벤치마크를 동시 수집하고 파싱 요약 JSON을 생성한다(`.plist`는 `.gitignore`로 제외).
+
+
