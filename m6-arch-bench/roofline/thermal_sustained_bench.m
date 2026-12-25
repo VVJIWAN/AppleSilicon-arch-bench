@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "bench_common.h"
@@ -81,7 +82,16 @@ typedef struct {
     _Atomic int *error_flag;
     float *out_ptr;
     size_t out_check_idx;
+    _Atomic uint64_t *busy_ns; /* union of [GPUStartTime, GPUEndTime] over completed buffers */
+    double last_end;
 } gpu_burn_ctx_t;
+
+/* Buffers complete in submission order on one queue, so tracking the last end is enough */
+static void add_gpu_busy(gpu_burn_ctx_t *ctx, id<MTLCommandBuffer> cb) {
+    double start = MAX(cb.GPUStartTime, ctx->last_end), end = cb.GPUEndTime;
+    if (end > start) atomic_fetch_add_explicit(ctx->busy_ns, (uint64_t)((end - start) * 1e9), memory_order_relaxed);
+    ctx->last_end = MAX(ctx->last_end, end);
+}
 
 static void *gpu_burn_worker_fn(void *arg) {
     gpu_burn_ctx_t *ctx = (gpu_burn_ctx_t *)arg;
@@ -99,6 +109,7 @@ static void *gpu_burn_worker_fn(void *arg) {
                     atomic_store_explicit(ctx->error_flag, 1, memory_order_release);
                     break;
                 }
+                add_gpu_busy(ctx, inflight[slot]);
                 atomic_fetch_add_explicit(ctx->dispatches_done, 1, memory_order_relaxed);
                 inflight[slot] = nil;
             }
@@ -133,6 +144,8 @@ typedef struct {
     double cpu_gflops; /* NAN when inactive */
     double gpu_gflops; /* NAN when inactive */
     double swap_used_mb;
+    double epoch_sec;     /* wall clock, for alignment with powermetrics */
+    double gpu_busy_frac; /* NAN when inactive */
 } therm_row_t;
 
 #define MAX_THERM_ROWS 1024
@@ -140,7 +153,8 @@ static therm_row_t g_rows[MAX_THERM_ROWS];
 static size_t g_num_rows = 0;
 
 static void push_row(const char *phase, int sec_idx, double elapsed_sec,
-                     double cpu_gf, double gpu_gf, double swap_mb) {
+                     double cpu_gf, double gpu_gf, double swap_mb,
+                     double epoch_sec, double gpu_busy) {
     if (g_num_rows >= MAX_THERM_ROWS) return;
     therm_row_t *r = &g_rows[g_num_rows++];
     snprintf(r->phase, sizeof(r->phase), "%s", phase);
@@ -149,6 +163,8 @@ static void push_row(const char *phase, int sec_idx, double elapsed_sec,
     r->cpu_gflops = cpu_gf;
     r->gpu_gflops = gpu_gf;
     r->swap_used_mb = swap_mb;
+    r->epoch_sec = epoch_sec;
+    r->gpu_busy_frac = gpu_busy;
 }
 
 static void fmt_csv(double v, char *buf, size_t len) {
@@ -162,11 +178,12 @@ static void fmt_json(double v, char *buf, size_t len) {
 }
 
 static void run_phase(const char *phase_name, int duration_sec,
-                      bool run_cpu, bool run_gpu,
+                      int cpu_threads, bool run_gpu,
                       id<MTLCommandQueue> queue, MPSMatrixMultiplication *mm,
                       MPSMatrix *matA, MPSMatrix *matB, MPSMatrix *matC,
                       float *out_ptr, size_t out_check_idx, double gpu_flops_per_dispatch,
                       uint64_t campaign_t0, int *gpu_err_out) {
+    const bool run_cpu = cpu_threads > 0;
     pthread_t cpu_tids[CPU_THREADS];
     cpu_burn_ctx_t cpu_ctx;
     _Atomic int cpu_running = 0, cpu_stop = 0;
@@ -175,16 +192,16 @@ static void run_phase(const char *phase_name, int duration_sec,
     pthread_t gpu_tid;
     gpu_burn_ctx_t gpu_ctx;
     _Atomic int gpu_running = 0, gpu_stop = 0, gpu_err = 0;
-    _Atomic uint64_t gpu_disp = 0;
+    _Atomic uint64_t gpu_disp = 0, gpu_busy_ns = 0;
 
     if (run_cpu) {
         cpu_ctx.running = &cpu_running;
         cpu_ctx.stop = &cpu_stop;
         cpu_ctx.chunks_done = &cpu_chunks;
-        for (int t = 0; t < CPU_THREADS; ++t) {
+        for (int t = 0; t < cpu_threads; ++t) {
             pthread_create(&cpu_tids[t], NULL, cpu_burn_worker_fn, &cpu_ctx);
         }
-        while (atomic_load_explicit(&cpu_running, memory_order_acquire) < CPU_THREADS) {}
+        while (atomic_load_explicit(&cpu_running, memory_order_acquire) < cpu_threads) {}
     }
 
     if (run_gpu) {
@@ -197,6 +214,8 @@ static void run_phase(const char *phase_name, int duration_sec,
         gpu_ctx.error_flag = &gpu_err;
         gpu_ctx.out_ptr = out_ptr;
         gpu_ctx.out_check_idx = out_check_idx;
+        gpu_ctx.busy_ns = &gpu_busy_ns;
+        gpu_ctx.last_end = 0.0;
         pthread_create(&gpu_tid, NULL, gpu_burn_worker_fn, &gpu_ctx);
         while (atomic_load_explicit(&gpu_running, memory_order_acquire) == 0) {}
     }
@@ -204,16 +223,18 @@ static void run_phase(const char *phase_name, int duration_sec,
     /* Reset counters right before sampling window 1 */
     uint64_t prev_cpu = atomic_load_explicit(&cpu_chunks, memory_order_relaxed);
     uint64_t prev_gpu = atomic_load_explicit(&gpu_disp, memory_order_relaxed);
+    uint64_t prev_busy = atomic_load_explicit(&gpu_busy_ns, memory_order_relaxed);
     uint64_t prev_t = bench_now_ns();
 
-    printf("[thermal] phase=%s duration=%ds (cpu=%d gpu=%d)\n",
-           phase_name, duration_sec, run_cpu ? 1 : 0, run_gpu ? 1 : 0);
+    printf("[thermal] phase=%s duration=%ds (cpu_threads=%d gpu=%d)\n",
+           phase_name, duration_sec, cpu_threads, run_gpu ? 1 : 0);
+    fflush(stdout);
 
     for (int s = 1; s <= duration_sec; ++s) {
         usleep(1000000);
         uint64_t now_t = bench_now_ns();
         double dt_ns = (double)((now_t > prev_t) ? (now_t - prev_t) : 1);
-        double cpu_gf = NAN, gpu_gf = NAN;
+        double cpu_gf = NAN, gpu_gf = NAN, gpu_busy = NAN;
 
         if (run_cpu) {
             uint64_t cur_cpu = atomic_load_explicit(&cpu_chunks, memory_order_relaxed);
@@ -226,15 +247,21 @@ static void run_phase(const char *phase_name, int duration_sec,
             uint64_t d_gpu = (cur_gpu >= prev_gpu) ? (cur_gpu - prev_gpu) : 0;
             prev_gpu = cur_gpu;
             gpu_gf = ((double)d_gpu * gpu_flops_per_dispatch) / dt_ns;
+            uint64_t cur_busy = atomic_load_explicit(&gpu_busy_ns, memory_order_relaxed);
+            gpu_busy = (double)(cur_busy - prev_busy) / dt_ns;
+            prev_busy = cur_busy;
         }
         prev_t = now_t;
         double elapsed = (double)(now_t - campaign_t0) / 1e9;
-        push_row(phase_name, s, elapsed, cpu_gf, gpu_gf, read_swap_used_mb());
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        push_row(phase_name, s, elapsed, cpu_gf, gpu_gf, read_swap_used_mb(),
+                 (double)tv.tv_sec + (double)tv.tv_usec / 1e6, gpu_busy);
     }
 
     if (run_cpu) {
         atomic_store_explicit(&cpu_stop, 1, memory_order_release);
-        for (int t = 0; t < CPU_THREADS; ++t) pthread_join(cpu_tids[t], NULL);
+        for (int t = 0; t < cpu_threads; ++t) pthread_join(cpu_tids[t], NULL);
     }
     if (run_gpu) {
         atomic_store_explicit(&gpu_stop, 1, memory_order_release);
@@ -264,19 +291,22 @@ static void write_outputs(const bench_meta_t *meta, const char *out_dir,
     fprintf(csv,
             "run_id,timestamp,mode,phase,sec_index,elapsed_sec,"
             "cpu_gflops,gpu_gflops,swap_used_mb,"
-            "git_commit,git_dirty,ac_power,low_power_mode,freq_mhz,power_mw\n");
+            "git_commit,git_dirty,ac_power,low_power_mode,freq_mhz,power_mw,epoch_sec,gpu_busy_frac\n");
 
     for (size_t i = 0; i < g_num_rows; ++i) {
         const therm_row_t *r = &g_rows[i];
-        char cgf[32], ggf[32], sw[32];
+        char cgf[32], ggf[32], sw[32], bz[32];
         fmt_csv(r->cpu_gflops, cgf, sizeof(cgf));
         fmt_csv(r->gpu_gflops, ggf, sizeof(ggf));
         fmt_csv(r->swap_used_mb, sw, sizeof(sw));
-        fprintf(csv, "%s,%s,%s,%s,%d,%.3f,%s,%s,%s,%s,%s,%s,%s,N/A,N/A\n",
+        if (isnan(r->gpu_busy_frac)) snprintf(bz, sizeof(bz), "N/A");
+        else snprintf(bz, sizeof(bz), "%.5f", r->gpu_busy_frac);
+        fprintf(csv, "%s,%s,%s,%s,%d,%.3f,%s,%s,%s,%s,%s,%s,%s,N/A,N/A,%.3f,%s\n",
                 meta->run_id, meta->timestamp, meta->mode,
                 r->phase, r->sec_index, r->elapsed_sec,
                 cgf, ggf, sw,
-                meta->git_commit, meta->git_dirty, meta->ac_power, meta->low_power_mode);
+                meta->git_commit, meta->git_dirty, meta->ac_power, meta->low_power_mode,
+                r->epoch_sec, bz);
 
         char cgj[32], ggj[32], swj[32];
         fmt_json(r->cpu_gflops, cgj, sizeof(cgj));
@@ -289,7 +319,8 @@ static void write_outputs(const bench_meta_t *meta, const char *out_dir,
                 "\"swap_used_mb\":%s,"
                 "\"git_commit\":%s%s%s,\"git_dirty\":%s,"
                 "\"ac_power\":%s%s%s,\"low_power_mode\":%s,"
-                "\"freq_mhz\":null,\"power_mw\":null}\n",
+                "\"freq_mhz\":null,\"power_mw\":null,"
+                "\"epoch_sec\":%.3f,\"gpu_busy_frac\":%s}\n",
                 meta->run_id, meta->timestamp, meta->mode,
                 gpu_name ? gpu_name : "N/A",
                 r->phase, r->sec_index, r->elapsed_sec,
@@ -301,7 +332,8 @@ static void write_outputs(const bench_meta_t *meta, const char *out_dir,
                 strcmp(meta->ac_power, "N/A") == 0 ? "" : "\"",
                 strcmp(meta->ac_power, "N/A") == 0 ? "null" : meta->ac_power,
                 strcmp(meta->ac_power, "N/A") == 0 ? "" : "\"",
-                (strcmp(meta->low_power_mode, "0") == 0 || strcmp(meta->low_power_mode, "1") == 0) ? meta->low_power_mode : "null");
+                (strcmp(meta->low_power_mode, "0") == 0 || strcmp(meta->low_power_mode, "1") == 0) ? meta->low_power_mode : "null",
+                r->epoch_sec, isnan(r->gpu_busy_frac) ? "null" : bz);
     }
     fclose(csv);
     fclose(jsonl);
@@ -329,8 +361,22 @@ int main(int argc, char **argv) {
         }
         const char *gpu_name = [[device name] UTF8String];
 
+        /* "all" is the original fixed order. xover1..4 form a Williams design (PLAN 9): over the
+           four runs every condition takes every position once and follows every other one once. */
+        static const struct { const char *name; int cpu_threads; bool gpu; } conds[] = {
+            {"cpu12_solo", 12, false}, {"gpu_solo", 0, true}, {"comb12", 12, true}, {"comb11", 11, true},
+        };
+        static const int xover_order[4][4] = {{0, 1, 3, 2}, {1, 2, 0, 3}, {2, 3, 1, 0}, {3, 0, 2, 1}};
+        int xover = -1;
+        if (strncmp(opts.suite, "xover", 5) == 0 && opts.suite[5] >= '1' && opts.suite[5] <= '4' && opts.suite[6] == '\0') {
+            xover = opts.suite[5] - '1';
+        } else if (strcmp(opts.suite, "all") != 0) {
+            fprintf(stderr, "[thermal] unknown suite: %s (use all or xover1..xover4)\n", opts.suite);
+            return 1;
+        }
+
         const int phase_sec = opts.is_full ? 60 : 3;
-        const unsigned int cooldown_sec = opts.is_full ? 5 : 1;
+        const unsigned int cooldown_sec = opts.is_full ? (xover >= 0 ? 20 : 5) : 1;
         const NSUInteger N = 2048;
         const size_t rowBytes = N * sizeof(float);
         const size_t matBytes = N * rowBytes;
@@ -382,16 +428,23 @@ int main(int argc, char **argv) {
         printf("[thermal] device=%s mode=%s tag=%s phase_sec=%d cooldown=%us\n",
                gpu_name, opts.mode_name, opts.tag, phase_sec, cooldown_sec);
 
-        run_phase("cpu_12t_neon_solo", phase_sec, true, false,
-                  queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
-        sleep(cooldown_sec);
-
-        run_phase("gpu_mps_fp32_solo", phase_sec, false, true,
-                  queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
-        sleep(cooldown_sec);
-
-        run_phase("soc_combined_cpu12t_gpu", phase_sec, true, true,
-                  queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+        if (xover >= 0) {
+            for (int i = 0; i < 4; ++i) {
+                int c = xover_order[xover][i];
+                if (i > 0) sleep(cooldown_sec);
+                run_phase(conds[c].name, phase_sec, conds[c].cpu_threads, conds[c].gpu,
+                          queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+            }
+        } else {
+            run_phase("cpu_12t_neon_solo", phase_sec, CPU_THREADS, false,
+                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+            sleep(cooldown_sec);
+            run_phase("gpu_mps_fp32_solo", phase_sec, 0, true,
+                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+            sleep(cooldown_sec);
+            run_phase("soc_combined_cpu12t_gpu", phase_sec, CPU_THREADS, true,
+                      queue, mm, matA, matB, matC, fC, (N * N) / 2, gpu_flops, t0, &gpu_err);
+        }
 
         if (gpu_err) {
             fprintf(stderr, "[thermal] ERROR: GPU command failure detected during run.\n");

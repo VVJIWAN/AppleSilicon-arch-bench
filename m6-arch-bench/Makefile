@@ -52,6 +52,7 @@ $(FOOTPRINT_BIN): roofline/sgemm_footprint_bench.c $(COMMON_SRC) $(COMMON_HDR) |
 	$(CC) $(CFLAGS) -DACCELERATE_NEW_LAPACK $(COMMON_SRC) roofline/sgemm_footprint_bench.c -o $@ $(LDFLAGS_ACCEL)
 
 check_py:
-	python3 -m py_compile analysis/analyze_results.py analysis/analyze_reproducibility_and_thermal.py analysis/parse_powermetrics.py analysis/analyze_sgemm_footprint.py
+	python3 -m py_compile analysis/analyze_results.py analysis/analyze_reproducibility_and_thermal.py analysis/parse_powermetrics.py analysis/analyze_sgemm_footprint.py analysis/analyze_thermal_xover.py
 	python3 analysis/parse_powermetrics.py --self-test
 	python3 analysis/analyze_sgemm_footprint.py --self-test
+	python3 analysis/analyze_thermal_xover.py --self-test
