@@ -33,6 +33,27 @@ static uint64_t splitmix64(uint64_t *state) {
     return z ^ (z >> 31);
 }
 
+static void init_chase_ring_inplace(chase_slot_t *slots, uint32_t *perm,
+                                    size_t working_set_bytes, size_t *out_num_lines) {
+    size_t num_lines = working_set_bytes / CACHELINE_BYTES;
+    if (num_lines < 2) num_lines = 2;
+    for (size_t i = 0; i < num_lines; ++i) {
+        perm[i] = (uint32_t)i;
+    }
+    /* Sattolo's algorithm: produces a single Hamiltonian cycle of length num_lines */
+    uint64_t seed = 0x20261225A6B4C2D1ULL ^ (uint64_t)working_set_bytes;
+    for (size_t i = num_lines - 1; i > 0; --i) {
+        size_t j = (size_t)(splitmix64(&seed) % i);
+        uint32_t tmp = perm[i];
+        perm[i] = perm[j];
+        perm[j] = tmp;
+    }
+    for (size_t i = 0; i < num_lines; ++i) {
+        slots[i].next = perm[i];
+    }
+    if (out_num_lines) *out_num_lines = num_lines;
+}
+
 static chase_slot_t *build_chase_ring(size_t working_set_bytes, size_t *out_num_lines) {
     size_t num_lines = working_set_bytes / CACHELINE_BYTES;
     if (num_lines < 2) num_lines = 2;
@@ -48,22 +69,8 @@ static chase_slot_t *build_chase_ring(size_t working_set_bytes, size_t *out_num_
         free(slots);
         return NULL;
     }
-    for (size_t i = 0; i < num_lines; ++i) {
-        perm[i] = (uint32_t)i;
-    }
-    /* Sattolo's algorithm: produces a single Hamiltonian cycle of length num_lines */
-    uint64_t seed = 0x20261225A6B4C2D1ULL ^ (uint64_t)working_set_bytes;
-    for (size_t i = num_lines - 1; i > 0; --i) {
-        size_t j = (size_t)(splitmix64(&seed) % i);
-        uint32_t tmp = perm[i];
-        perm[i] = perm[j];
-        perm[j] = tmp;
-    }
-    for (size_t i = 0; i < num_lines; ++i) {
-        slots[i].next = perm[i];
-    }
+    init_chase_ring_inplace(slots, perm, working_set_bytes, out_num_lines);
     free(perm);
-    if (out_num_lines) *out_num_lines = num_lines;
     return slots;
 }
 
@@ -391,40 +398,47 @@ static void *single_thread_worker(void *arg) {
     push_row(is_occ ? exp_name : "single_indep_throughput", "indep_int64_alu", qreq, qact, 1, 0, bg_name,
              "gsteps_per_s", bench_compute_stats(samples, (size_t)reps), NAN, "N/A");
 
-    /* Exp 1C: cache pointer chasing sweep (brackets P=64KB, E=96KB, S=128KB L1D; E=8MB, S/P=20MB L2) */
+    /* Exp 1C: cache pointer chasing sweep using ONE pre-allocated/pre-faulted 32MB buffer
+       (avoids mmap/munmap syscalls that yield the thread to XNU and trigger cluster migration) */
     static const size_t sizes_bytes[] = {
         16*1024, 32*1024, 48*1024, 64*1024, 80*1024, 96*1024, 112*1024, 128*1024,
         160*1024, 192*1024, 256*1024, 512*1024, 1*1024*1024, 4*1024*1024,
         8*1024*1024, 12*1024*1024, 16*1024*1024, 20*1024*1024, 24*1024*1024, 32*1024*1024
     };
     const size_t n_sizes = sizeof(sizes_bytes) / sizeof(sizes_bytes[0]);
+    const size_t max_ws = 32 * 1024 * 1024;
+    const size_t max_lines = max_ws / CACHELINE_BYTES;
+    chase_slot_t *ring_pool = NULL;
+    uint32_t *perm_pool = (uint32_t *)malloc(max_lines * sizeof(uint32_t));
+    if (posix_memalign((void **)&ring_pool, CACHELINE_BYTES, max_lines * sizeof(chase_slot_t)) == 0 &&
+        ring_pool && perm_pool) {
+        memset(ring_pool, 0, max_lines * sizeof(chase_slot_t));
+        for (size_t s = 0; s < n_sizes; ++s) {
+            size_t ws = sizes_bytes[s];
+            size_t num_lines = 0;
+            init_chase_ring_inplace(ring_pool, perm_pool, ws, &num_lines);
 
-    for (size_t s = 0; s < n_sizes; ++s) {
-        size_t ws = sizes_bytes[s];
-        size_t num_lines = 0;
-        chase_slot_t *ring = build_chase_ring(ws, &num_lines);
-        if (!ring) continue;
-
-        uint64_t hops;
-        if (ws <= 256 * 1024) {
-            hops = ctx->is_full ? 4000000ULL : 1000000ULL;
-        } else if (ws <= 4 * 1024 * 1024) {
-            hops = ctx->is_full ? 1000000ULL : 250000ULL;
-        } else {
-            hops = ctx->is_full ? 400000ULL : 80000ULL;
+            uint64_t hops;
+            if (ws <= 256 * 1024) {
+                hops = ctx->is_full ? 4000000ULL : 1000000ULL;
+            } else if (ws <= 4 * 1024 * 1024) {
+                hops = ctx->is_full ? 1000000ULL : 250000ULL;
+            } else {
+                hops = ctx->is_full ? 400000ULL : 80000ULL;
+            }
+            (void)run_pointer_chase(ring_pool, (num_lines > hops) ? num_lines : hops, 0);
+            for (int i = 0; i < warmup; ++i) {
+                (void)run_pointer_chase(ring_pool, hops, (uint32_t)((i * 13) % num_lines));
+            }
+            for (int i = 0; i < reps; ++i) {
+                samples[i] = run_pointer_chase(ring_pool, hops, (uint32_t)((i * 17) % num_lines));
+            }
+            push_row(is_occ ? exp_name : "cache_pointer_chase", "ptr_chase_128b", qreq, qact, 1, ws, bg_name,
+                     "ns_per_hop", bench_compute_stats(samples, (size_t)reps), NAN, "N/A");
         }
-        /* Warm full ring once so pages are faulted in before timing */
-        (void)run_pointer_chase(ring, (num_lines > hops) ? num_lines : hops, 0);
-        for (int i = 0; i < warmup; ++i) {
-            (void)run_pointer_chase(ring, hops, (uint32_t)((i * 13) % num_lines));
-        }
-        for (int i = 0; i < reps; ++i) {
-            samples[i] = run_pointer_chase(ring, hops, (uint32_t)((i * 17) % num_lines));
-        }
-        push_row(is_occ ? exp_name : "cache_pointer_chase", "ptr_chase_128b", qreq, qact, 1, ws, bg_name,
-                 "ns_per_hop", bench_compute_stats(samples, (size_t)reps), NAN, "N/A");
-        free(ring);
     }
+    free(ring_pool);
+    free(perm_pool);
 
     return NULL;
 }
@@ -876,6 +890,147 @@ static void run_interference_breakdown(bool is_full, int warmup, int reps) {
     }
 }
 
+/* ---------------- Experiment 1H: Uninterrupted 6-thread parallel tier fingerprint ---------------- */
+
+#define PAR_FINGERPRINT_N 6
+#define PAR_FP_SIZES 15
+static const size_t k_par_fp_sizes[PAR_FP_SIZES] = {
+    32*1024, 48*1024, 64*1024, 80*1024, 96*1024, 112*1024, 128*1024, 160*1024,
+    256*1024, 4*1024*1024, 8*1024*1024, 12*1024*1024, 16*1024*1024, 20*1024*1024, 24*1024*1024
+};
+
+typedef struct {
+    _Atomic int count;
+    _Atomic int generation;
+} spin_barrier_t;
+
+static void spin_barrier_wait(spin_barrier_t *b, int total) {
+    int gen = atomic_load_explicit(&b->generation, memory_order_acquire);
+    if (atomic_fetch_add_explicit(&b->count, 1, memory_order_acq_rel) == total - 1) {
+        atomic_store_explicit(&b->count, 0, memory_order_relaxed);
+        atomic_fetch_add_explicit(&b->generation, 1, memory_order_release);
+    } else {
+        while (atomic_load_explicit(&b->generation, memory_order_acquire) == gen) {
+            /* pure user-space spin: no yield/syscall */
+        }
+    }
+}
+
+typedef struct {
+    int tid;
+    qos_class_t qos;
+    qos_class_t actual_qos;
+    bool is_full;
+    int warmup;
+    int reps;
+    spin_barrier_t *bar;
+    chase_slot_t *ring_pool;
+    uint32_t *perm_pool;
+    double indep_samples[32];
+    double chase_samples[PAR_FP_SIZES][32];
+} par_fp_worker_t;
+
+static void *par_fp_worker_fn(void *arg) {
+    par_fp_worker_t *w = (par_fp_worker_t *)arg;
+    bench_set_current_thread_qos(w->qos, &w->actual_qos);
+    /* Pre-fault entire 24MB buffer before synchronized session */
+    const size_t max_lines = (24 * 1024 * 1024) / CACHELINE_BYTES;
+    memset(w->ring_pool, 0, max_lines * sizeof(chase_slot_t));
+
+    /* Pre-build rings in-place? No, build each size at barrier right before warmup/measure
+       so all 6 threads stay strictly in user-space throughout the entire session. */
+    spin_barrier_wait(w->bar, PAR_FINGERPRINT_N);
+
+    uint64_t fp_iters = w->is_full ? 4000000ULL : 1000000ULL;
+    for (int r = 0; r < w->warmup + w->reps; ++r) {
+        double gf = run_indep_fp32_fma(fp_iters, NULL);
+        if (r >= w->warmup) w->indep_samples[r - w->warmup] = gf;
+    }
+
+    for (size_t s = 0; s < PAR_FP_SIZES; ++s) {
+        size_t ws = k_par_fp_sizes[s];
+        size_t num_lines = 0;
+        init_chase_ring_inplace(w->ring_pool, w->perm_pool, ws, &num_lines);
+        spin_barrier_wait(w->bar, PAR_FINGERPRINT_N);
+
+        uint64_t hops;
+        if (ws <= 256 * 1024) hops = w->is_full ? 2500000ULL : 600000ULL;
+        else if (ws <= 4 * 1024 * 1024) hops = w->is_full ? 600000ULL : 150000ULL;
+        else hops = w->is_full ? 250000ULL : 60000ULL;
+
+        (void)run_pointer_chase(w->ring_pool, (num_lines > hops) ? num_lines : hops, 0);
+        for (int r = 0; r < w->warmup + w->reps; ++r) {
+            double ns = run_pointer_chase(w->ring_pool, hops, (uint32_t)((r * 17) % num_lines));
+            if (r >= w->warmup) w->chase_samples[s][r - w->warmup] = ns;
+        }
+        spin_barrier_wait(w->bar, PAR_FINGERPRINT_N);
+    }
+    return NULL;
+}
+
+static void run_parallel_tier_fingerprint(bool is_full, int warmup, int reps) {
+    static const struct {
+        const char *prefix;
+        qos_class_t qos;
+    } groups[] = {
+        {"par6_ui", QOS_CLASS_USER_INTERACTIVE},
+        {"par6_bg", QOS_CLASS_BACKGROUND},
+    };
+    const size_t max_lines = (24 * 1024 * 1024) / CACHELINE_BYTES;
+    chase_slot_t *pools[PAR_FINGERPRINT_N] = {0};
+    uint32_t *perms[PAR_FINGERPRINT_N] = {0};
+    for (int t = 0; t < PAR_FINGERPRINT_N; ++t) {
+        if (posix_memalign((void **)&pools[t], CACHELINE_BYTES, max_lines * sizeof(chase_slot_t)) != 0) {
+            pools[t] = NULL;
+        }
+        perms[t] = (uint32_t *)malloc(max_lines * sizeof(uint32_t));
+    }
+
+    int p_warm = is_full ? 2 : 1;
+    int p_reps = is_full ? 7 : 3;
+
+    for (size_t gi = 0; gi < 2; ++gi) {
+        spin_barrier_t bar = {0, 0};
+        pthread_t tids[PAR_FINGERPRINT_N];
+        par_fp_worker_t args[PAR_FINGERPRINT_N];
+        for (int t = 0; t < PAR_FINGERPRINT_N; ++t) {
+            memset(&args[t], 0, sizeof(args[t]));
+            args[t].tid = t;
+            args[t].qos = groups[gi].qos;
+            args[t].is_full = is_full;
+            args[t].warmup = p_warm;
+            args[t].reps = p_reps;
+            args[t].bar = &bar;
+            args[t].ring_pool = pools[t];
+            args[t].perm_pool = perms[t];
+            pthread_create(&tids[t], NULL, par_fp_worker_fn, &args[t]);
+        }
+        for (int t = 0; t < PAR_FINGERPRINT_N; ++t) {
+            pthread_join(tids[t], NULL);
+        }
+        (void)warmup; (void)reps;
+        for (int t = 0; t < PAR_FINGERPRINT_N; ++t) {
+            char label[32];
+            snprintf(label, sizeof(label), "%s_t%d", groups[gi].prefix, t);
+            const char *qreq = bench_qos_name(groups[gi].qos);
+            const char *qact = bench_qos_name(args[t].actual_qos);
+            push_row("parallel_tier_fingerprint", "indep_fp32_fma", qreq, qact,
+                     PAR_FINGERPRINT_N, 0, label, "gflops",
+                     bench_compute_stats(args[t].indep_samples, (size_t)p_reps), NAN, "N/A");
+            for (size_t s = 0; s < PAR_FP_SIZES; ++s) {
+                push_row("parallel_tier_fingerprint", "ptr_chase_128b", qreq, qact,
+                         PAR_FINGERPRINT_N, k_par_fp_sizes[s], label, "ns_per_hop",
+                         bench_compute_stats(args[t].chase_samples[s], (size_t)p_reps), NAN, "N/A");
+            }
+        }
+    }
+
+    for (int t = 0; t < PAR_FINGERPRINT_N; ++t) {
+        free(pools[t]);
+        free(perms[t]);
+    }
+}
+
 int main(int argc, char **argv) {
     bench_cli_opts_t opts;
     if (!bench_parse_common_args(argc, argv, &opts)) {
@@ -938,6 +1093,11 @@ int main(int argc, char **argv) {
         /* Exp 1G: interference working-set breakdown */
         run_interference_breakdown(opts.is_full, warmup, reps);
         printf("[cpu_tiers] interference breakdown done (%.2fs)\n",
+               (double)(bench_now_ns() - t_start) / 1e9);
+
+        /* Exp 1H: uninterrupted 6-thread parallel S/P/E fingerprint */
+        run_parallel_tier_fingerprint(opts.is_full, warmup, reps);
+        printf("[cpu_tiers] parallel tier fingerprint done (%.2fs)\n",
                (double)(bench_now_ns() - t_start) / 1e9);
     }
 

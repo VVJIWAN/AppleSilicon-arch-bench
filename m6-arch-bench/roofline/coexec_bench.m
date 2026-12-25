@@ -154,17 +154,25 @@ typedef struct {
 static void *cpu_stream_loop_fn(void *arg) {
     cpu_stream_ctx_t *ctx = (cpu_stream_ctx_t *)arg;
     bench_set_current_thread_qos(ctx->qos, NULL);
-    const size_t n_chunks = ctx->total_elems / ctx->chunk_elems;
-    const size_t start_chunk = (n_chunks > 0) ? ((size_t)ctx->tid * n_chunks / (size_t)ctx->total_threads) : 0;
-    size_t cur_chunk = start_chunk;
+    /* Strictly disjoint per-thread slice [t_start, t_end) aligned to 16 floats:
+       eliminates inter-thread L2/SLC sharing during wrap-around streaming. */
+    const size_t t_len = (ctx->total_elems / (size_t)ctx->total_threads) & ~(size_t)15ULL;
+    const size_t t_start = (size_t)ctx->tid * t_len;
+    const size_t t_end = t_start + t_len;
+    const size_t chunk_elems = (ctx->chunk_elems <= t_len) ? ctx->chunk_elems : t_len;
+    size_t cur_off = 0;
     const float32x4_t vs = vdupq_n_f32(g_scalar_s);
-    const uint64_t chunk_traffic = (uint64_t)ctx->chunk_elems * sizeof(float) * 3ULL;
 
     atomic_fetch_add_explicit(ctx->ready, 1, memory_order_release);
     while (atomic_load_explicit(ctx->stop, memory_order_acquire) == 0) {
-        size_t s0 = cur_chunk * ctx->chunk_elems;
-        size_t s1 = s0 + ctx->chunk_elems;
-        if (s1 > ctx->total_elems) s1 = ctx->total_elems;
+        size_t s0 = t_start + cur_off;
+        size_t s1 = s0 + chunk_elems;
+        if (s1 > t_end) s1 = t_end;
+        const size_t actual_elems = s1 - s0;
+        if (actual_elems == 0) {
+            cur_off = 0;
+            continue;
+        }
         float *a = ctx->a;
         const float *b = ctx->b;
         const float *c = ctx->c;
@@ -175,11 +183,13 @@ static void *cpu_stream_loop_fn(void *arg) {
             vst1q_f32(a + i + 12, vfmaq_f32(vld1q_f32(b + i + 12), vs, vld1q_f32(c + i + 12)));
         }
         if (atomic_load_explicit(ctx->recording, memory_order_acquire) == 1) {
+            uint64_t chunk_traffic = (uint64_t)actual_elems * sizeof(float) * 3ULL;
             atomic_fetch_add_explicit(ctx->bytes_in_window, chunk_traffic, memory_order_relaxed);
         }
-        cur_chunk = (cur_chunk + 1) % n_chunks;
+        cur_off += actual_elems;
+        if (cur_off >= t_len) cur_off = 0;
     }
-    bench_do_not_optimize_f32(ctx->a[(size_t)ctx->tid * 32]);
+    bench_do_not_optimize_f32(ctx->a[t_start]);
     return NULL;
 }
 
@@ -454,12 +464,12 @@ int main(int argc, char **argv) {
         const char *gpu_name = [[device name] UTF8String];
         const int warmup = opts.is_full ? 3 : 1;
         const int reps = opts.is_full ? 9 : 3;
-        const size_t array_bytes = opts.is_full ? (128ULL * 1024 * 1024) : (32ULL * 1024 * 1024);
+        const size_t array_bytes = opts.is_full ? (256ULL * 1024 * 1024) : (32ULL * 1024 * 1024);
         const size_t n_elems = array_bytes / sizeof(float);
-        const size_t chunk_bytes = 4ULL * 1024 * 1024;
+        const size_t chunk_bytes = 1ULL * 1024 * 1024;
         const size_t chunk_elems = chunk_bytes / sizeof(float);
         const uint32_t count_f4 = (uint32_t)(array_bytes / (4 * sizeof(float)));
-        const int batch_n = opts.is_full ? 16 : 6;
+        const int batch_n = opts.is_full ? 10 : 6;
 
         uint64_t t_start = bench_now_ns();
         printf("[coexec] device=%s mode=%s tag=%s array_bytes=%zuMB batch=%d warmup=%d reps=%d\n",

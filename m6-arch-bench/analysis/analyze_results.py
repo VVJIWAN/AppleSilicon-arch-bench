@@ -110,34 +110,69 @@ def infer_tier_from_cache(curve: list[tuple[int, float]]) -> tuple[str, str]:
 
 
 def generate_cache_tiers_plot(tier_rows: list[dict[str, str]], out_png: Path, tag: str) -> bool:
+    par_rows = [
+        r for r in tier_rows
+        if r.get("experiment") == "parallel_tier_fingerprint" and r.get("kernel") == "ptr_chase_128b"
+    ]
     occ_rows = [
         r for r in tier_rows
         if r.get("experiment") == "occupancy_tier_probe" and r.get("kernel") == "ptr_chase_128b"
     ]
-    src_rows = occ_rows if occ_rows else [
-        r for r in tier_rows
-        if r.get("experiment") == "cache_pointer_chase" and r.get("kernel") == "ptr_chase_128b"
-    ]
+    if par_rows:
+        src_rows = par_rows
+        use_bg = True
+        title_kind = "6-Thread Uninterrupted S/P/E Fingerprint"
+    elif occ_rows:
+        src_rows = occ_rows
+        use_bg = True
+        title_kind = "Occupancy-Forced Tier Probe"
+    else:
+        src_rows = [
+            r for r in tier_rows
+            if r.get("experiment") == "cache_pointer_chase" and r.get("kernel") == "ptr_chase_128b"
+        ]
+        use_bg = False
+        title_kind = "QoS Pointer Chase"
     if not src_rows:
         return False
 
     series: dict[str, list[tuple[int, float]]] = {}
     for r in src_rows:
-        key = r["bg_profile"] if occ_rows else r["qos_req"]
+        key = r["bg_profile"] if use_bg else r["qos_req"]
         ws = int(r["working_set_bytes"])
         med = to_float(r["median"])
         if med is not None:
             series.setdefault(key, []).append((ws, med))
 
-    fig, ax = plt.subplots(figsize=(9.6, 5.6), dpi=150)
-    palette = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b"]
-    for idx, (label, pts) in enumerate(sorted(series.items())):
-        pts = sorted(pts, key=lambda x: x[0])
-        xs = [p[0] / 1024.0 for p in pts]
-        ys = [p[1] for p in pts]
-        ax.semilogx(xs, ys, marker="o", markersize=4.5, linewidth=1.7,
-                    color=palette[idx % len(palette)], label=label, base=2)
+    fig, ax = plt.subplots(figsize=(10.0, 5.8), dpi=150)
+    if par_rows:
+        ui_colors = ["#1f77b4", "#2ca02c", "#d62728", "#ff7f0e", "#8c564b", "#17becf"]
+        bg_colors = ["#9467bd", "#7f7f7f", "#bcbd22", "#e377c2", "#6a3d9a", "#a6cee3"]
+        ui_idx, bg_idx = 0, 0
+        for label, pts in sorted(series.items()):
+            pts = sorted(pts, key=lambda x: x[0])
+            xs = [p[0] / 1024.0 for p in pts]
+            ys = [p[1] for p in pts]
+            if label.startswith("par6_ui_"):
+                c = ui_colors[ui_idx % len(ui_colors)]
+                ui_idx += 1
+                ls, mk, alpha = "-", "o", 0.92
+            else:
+                c = bg_colors[bg_idx % len(bg_colors)]
+                bg_idx += 1
+                ls, mk, alpha = "--", "s", 0.65
+            ax.semilogx(xs, ys, linestyle=ls, marker=mk, markersize=3.8, linewidth=1.4,
+                        color=c, alpha=alpha, label=label, base=2)
+    else:
+        palette = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b"]
+        for idx, (label, pts) in enumerate(sorted(series.items())):
+            pts = sorted(pts, key=lambda x: x[0])
+            xs = [p[0] / 1024.0 for p in pts]
+            ys = [p[1] for p in pts]
+            ax.semilogx(xs, ys, marker="o", markersize=4.5, linewidth=1.7,
+                        color=palette[idx % len(palette)], label=label, base=2)
 
+    ymin, ymax = ax.get_ylim()
     for kb, name, col in [
         (64, "P L1D\n64KB", "#d62728"),
         (96, "E L1D\n96KB", "#9467bd"),
@@ -146,15 +181,14 @@ def generate_cache_tiers_plot(tier_rows: list[dict[str, str]], out_png: Path, ta
         (20480, "S/P L2\n20MB", "#1f77b4"),
     ]:
         ax.axvline(kb, color=col, linestyle="--", linewidth=0.9, alpha=0.45)
-        ax.text(kb, ax.get_ylim()[1] * 0.96, name, fontsize=6.5, color=col,
+        ax.text(kb, ymax * 0.96, name, fontsize=6.5, color=col,
                 ha="center", va="top", alpha=0.85)
 
     ax.set_xlabel("Working Set Size (KB, log2)")
     ax.set_ylabel("Pointer Chase Latency (ns/hop)")
-    title_kind = "Occupancy-Forced Tier Probe" if occ_rows else "QoS Pointer Chase"
     ax.set_title(f"Apple M6 Cache Hierarchy Fingerprint — {title_kind} ({tag})")
     ax.grid(True, which="both", linestyle="--", linewidth=0.5, alpha=0.4)
-    ax.legend(loc="upper left", fontsize=8)
+    ax.legend(loc="upper left", fontsize=7.0, ncol=2 if par_rows else 1)
     fig.tight_layout()
     fig.savefig(out_png)
     plt.close(fig)
@@ -350,6 +384,27 @@ def build_summary_md(
             pmap = dict(pts)
             svals = [f"{pmap[s]:.2f}" if s in pmap else "N/A" for s in check_sizes]
             lines.append(f"| `{prof}` | {label} | {detail} | " + " | ".join(svals) + " |")
+        lines.append("")
+
+    # 2b. Uninterrupted 6-thread parallel S/P/E fingerprint (Exp 1H)
+    par_rows = [r for r in tier_rows if r.get("experiment") == "parallel_tier_fingerprint"]
+    if par_rows:
+        lines.append("### 2.3 동시 6-스레드 무할당 계층 지문 (`parallel_tier_fingerprint`, Exp 1H)")
+        lines.append("")
+        check_sizes = [32768, 65536, 81920, 98304, 114688, 131072, 163840, 4*1024*1024, 8*1024*1024, 12*1024*1024, 16*1024*1024, 20*1024*1024, 24*1024*1024]
+        lines.append("| Thread Label | QoS | indep_fp32 (GF/s) | Inferred Tier | L1/L2 Step | " + " | ".join(fmt_bytes(s) for s in check_sizes) + " |")
+        lines.append("| --- | --- | --- | --- | --- | " + " | ".join(["---"] * len(check_sizes)) + " |")
+        labels = sorted({r["bg_profile"] for r in par_rows})
+        for lbl in labels:
+            lrows = [r for r in par_rows if r["bg_profile"] == lbl]
+            qos = lrows[0]["qos_req"] if lrows else "N/A"
+            gf_r = next((r for r in lrows if r["kernel"] == "indep_fp32_fma"), None)
+            gf_s = f"{float(gf_r['median']):.1f}" if gf_r and to_float(gf_r["median"]) is not None else "N/A"
+            pts = [(int(r["working_set_bytes"]), float(r["median"])) for r in lrows if r["kernel"] == "ptr_chase_128b" and to_float(r["median"]) is not None]
+            tier_lbl, detail = infer_tier_from_cache(pts)
+            pmap = dict(pts)
+            svals = [f"{pmap[s]:.2f}" if s in pmap else "N/A" for s in check_sizes]
+            lines.append(f"| `{lbl}` | `{qos}` | `{gf_s}` | {tier_lbl} | {detail} | " + " | ".join(svals) + " |")
         lines.append("")
 
     # 3. Base single-thread/sweep/mixed sections if present

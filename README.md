@@ -1,8 +1,6 @@
 # AppleSilicon-arch-bench (`m6-arch-bench`)
 
-Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴로지(`Super` / `Performance` / `Efficiency`)**와 **통일 메모리 Roofline (CPU NEON · Accelerate · Metal GPU)** 특성을 비특권 환경(`sudo` 미사용)에서 정량화하는 마이크로벤치마크 프로젝트입니다.
-
-> **상태**: 초안(`v1`, private draft). `coexec_bench` 멀티스레드 캐시 오염 제거 및 `Performance`(64KB L1D) 단독 지문 분리 개선(`v2`) 진행 예정.
+Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴로지(`Super` / `Performance` / `Efficiency`)**, **XNU QoS 스케줄링/격리**, **Accelerate 공유 행렬 유닛 병목**, **통일 메모리 Roofline 및 CPU↔GPU 동시 경합**을 비특권 환경(`sudo` 미사용)에서 정량화한 마이크로벤치마크 저장소입니다.
 
 ## 하드웨어 토폴로지 (`sysctl` 실측)
 
@@ -13,48 +11,71 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `2` | `Efficiency` | `6` | 160 KB | **96 KB** | 8 MB | `6` | `N/A` |
 
 - `hw.ncpu=12`, `hw.nperflevels=3`, `hw.memsize=34359738368` (32 GiB), `hw.cachelinesize=128 B`, `hw.tbfrequency=24 MHz` (`mach_timebase_info=125/3`).
-- 핵심 단서: L1D 크기가 성능 계층 순으로 비단조적(`P=64KB < E=96KB < S=128KB`)이며 L2도 `E=8MB` vs `S/P=20MB`로 갈림.
+- **설계 단서**: macOS Apple Silicon은 `taskset` 같은 하드웨어 코어 핀닝을 지원하지 않지만, M6의 **비단조적 L1D 크기(`P=64KB < E=96KB < S=128KB`)**와 L2 크기(`E=8MB` vs `S/P=20MB`)를 Sattolo 단일 순환 128B 포인터 체이싱과 결합하면 `sudo powermetrics` 없이도 계층 배치를 추론할 수 있습니다.
 
-## 빌드 및 실행
+## 주요 실측 결과 (`v2`)
+
+- 설계서 및 방법론: [m6-arch-bench/PLAN.md](m6-arch-bench/PLAN.md)
+- 상세 요약: [summary_v2.md](m6-arch-bench/results/summary_v2.md) (초기 `full` / `full_ext` 기록도 보존)
+- 메타데이터 출처: `v2` CSV/JSONL의 `git_commit=5289f69`, `ac_power=AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
+
+![Apple M6 Unified Memory Roofline (v2)](m6-arch-bench/results/roofline_v2.png)
+
+![Apple M6 6-Thread S/P/E Cache Fingerprint (v2)](m6-arch-bench/results/cache_tiers_v2.png)
+
+### 1. 통일 메모리 Roofline (CPU NEON · Accelerate · Metal GPU)
+- **DRAM 대역폭 수렴 (128 MB/배열)**: CPU STREAM 최대 **`142.81 GB/s`** (`stream_scale`, 2T) vs Metal GPU STREAM 최대 **`148.88 GB/s`** (`gpu_stream_triad`, `GPU_TS`).
+- **연산 피크**:
+  - CPU NEON FP32 FMA (12T): **`611.93 GFLOP/s`**
+  - CPU Accelerate `cblas_sgemm` (`MT`, `N=1024`): **`2183.60 GFLOP/s`**
+  - Metal GPU 커스텀 MSL `gpu_fp32_fma_peak`: **`3791.60 GFLOP/s`** (`full_ext` `4279.79`)
+  - Metal GPU `MPSMatrixMultiplication` FP32 (`N=2048`): **`4872.97 GFLOP/s`**
+  - Metal GPU 커스텀 MSL `gpu_fp16_fma_peak`: **`7339.21 GFLOP/s`**
+  - Metal GPU `MPSMatrixMultiplication` FP16 (`N=2048`): **`20137.58 GFLOP/s`** (**FP16 셰이더 FMA 대비 2.74배**, **MPS FP32 대비 4.13배**)
+
+### 2. CPU ↔ Metal GPU 통일 메모리 동시 경합 (`coexec_bench` `v2`, 스레드별 비중첩 256 MB/배열)
+`v1` 초안에서 나타났던 `4 MB` 청크 공용 배열 순회 기반 L2/SLC 캐시 재사용(`268.12 GB/s`)을 제거하기 위해 `256 MB/배열` 비중첩 분할로 수정했습니다.
+
+| CPU Workload | CPU QoS | CPU T | GPU Workload | CPU BW (GB/s) | GPU BW (GB/s) | Combined BW (GB/s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `none` | `N/A` | `0` | `gpu_stream_triad` | `N/A` | `148.02` | `N/A` |
+| `cpu_stream_triad` | `USER_INTERACTIVE` | `1` | `gpu_stream_triad` | `57.65` (39%) | `89.64` (61%) | **`148.01`** |
+| `cpu_stream_triad` | `USER_INTERACTIVE` | `2` | `gpu_stream_triad` | `60.78` (43%) | `79.12` (57%) | **`140.50`** |
+| `cpu_stream_triad` | `USER_INTERACTIVE` | `6` | `gpu_stream_triad` | `59.02` (41%) | `85.63` (59%) | **`144.88`** |
+| `cpu_stream_triad` | `USER_INTERACTIVE` | `12` | `gpu_stream_triad` | `66.68` (48%) | `73.60` (52%) | **`138.61`** |
+| `cpu_stream_triad` | `BACKGROUND` | `6` | `gpu_stream_triad` | `20.45` (15%) | `115.85` (85%) | **`135.40`** |
+
+### 3. Accelerate (`cblas_sgemm`) 공유 행렬 유닛 직렬화
+- `BLASSetThreading(BLAS_THREADING_MULTI_THREADED)`의 `eff_cpu_threads` (`getrusage`)는 `N=1024~4096`에서 최대 **`1.95~1.99`**로 제한됨 (`2105~2184 GFLOP/s`).
+- `SINGLE_THREADED` 설정 후 `T=1→12`개 독립 `cblas_sgemm`(`N=1024`)을 동시 실행해도(`eff_cpu_threads=1.94→11.00`), 합산 처리량은 **`2150.6 → 2273.1 (2T) → 1618.6 (6T) → 1387.6 GFLOP/s (12T)`**로 포화·감소해 코어별 독립 벡터 유닛이 아닌 공유 매트릭스 가속 자원 경합 양상을 보임.
+
+### 4. 비단조 L1D/L2 계층 지문 & QoS 격리 (`cpu_tiers_bench` `v2`)
+- **무할당 6-스레드 동시 배리어 (`parallel_tier_fingerprint`)**:
+  - `par6_ui_t0,t2,t3,t5` (4/6): **`64 KB` L1D 초과 급등** (`80 KB` `2.42~4.19 ns`, `Performance` 후보).
+  - `par6_bg_t1..t5` (5/6): **`10.4~10.5 GFLOP/s`**, **`96 KB` L1D 초과 급등** (`96 KB` `5.58~5.65` → `112 KB` `14.83~15.68 ns`, `Efficiency` 후보).
+  - `par6_bg_t0` (1/6): **`112.1 GFLOP/s`**, **`128 KB` L1D 초과 급등** (`160 KB` `2.41 ns`, `20 MB` L2 급등 — 유휴 여유 시 1개 스레드 기회적 배치).
+- **간섭 원인 분해 (`USER_INTERACTIVE` 1T 전경)**:
+  - `bg_e6_stream` (`BACKGROUND` 6T 스트리밍): `32KB~4MB` 변화 `-0.6% ~ +1.4%`, `16MB` `+10.7%`.
+  - `bg_p4_stream` (`USER_INITIATED` 4T 스트리밍): `80KB` `+71.2%`, `16MB` **`7.43 → 166.14 ns (+2135.7%)`**, `32MB` `31.57 → 165.88 ns (+425.5%)`.
+
+## 빌드 및 재현 방법
 
 ```bash
 cd m6-arch-bench
 make all check_py
 
-# 스모크 테스트 (수 초)
-./build/cpu_tiers_bench --smoke --suite all --out-dir results --tag smoke
-./build/roofline_cpu_bench --smoke --suite all --out-dir results --tag smoke
-./build/roofline_gpu_bench --smoke --out-dir results --tag smoke
-./build/coexec_bench --smoke --out-dir results --tag smoke
-python3 analysis/analyze_results.py --results-dir results --tag smoke --out-dir results
-
-# 본 실험 (--full)
-./build/cpu_tiers_bench --full --suite all --out-dir results --tag full_ext
-./build/roofline_cpu_bench --full --suite all --out-dir results --tag full_ext
-./build/roofline_gpu_bench --full --out-dir results --tag full_ext
-./build/coexec_bench --full --out-dir results --tag full_ext
-python3 analysis/analyze_results.py --results-dir results --tag full_ext --out-dir results
+# 클린 재측정 (GUI 앱 종료 후 macOS Terminal.app 권장)
+./build/cpu_tiers_bench --full --suite all --out-dir results --tag clean
+./build/roofline_cpu_bench --full --suite all --out-dir results --tag clean
+./build/roofline_gpu_bench --full --out-dir results --tag clean
+./build/coexec_bench --full --out-dir results --tag clean
+python3 analysis/analyze_results.py --results-dir results --tag clean --out-dir results
 ```
 
-- 오프라인 Metal 셰이더 컴파일러(`xcrun metal`) 없이 CommandLineTools만으로 빌드 가능하도록 MSL 커널을 런타임(`newLibraryWithSource:`)에서 컴파일합니다.
+- **오프라인 Metal 컴파일러 불필요**: CommandLineTools 환경에서 런타임 `newLibraryWithSource:`로 MSL 커널을 컴파일합니다.
+- **선택적 하드웨어 카운터 검증**: `sudo powermetrics --samplers cpu_power,gpu_power -i 200 -f plist -o results/pm.plist` 실행 후 `python3 analysis/parse_powermetrics.py --input results/pm.plist`로 파싱할 수 있습니다.
 
-## 초안 주요 실측 결과 (`full` / `full_ext`)
-
-- 상세 설계 및 한계: [m6-arch-bench/PLAN.md](m6-arch-bench/PLAN.md)
-- 분석 요약: [summary_full.md](m6-arch-bench/results/summary_full.md), [summary_full_ext.md](m6-arch-bench/results/summary_full_ext.md)
-
-![Apple M6 Unified Memory Roofline](m6-arch-bench/results/roofline_full_ext.png)
-
-![Apple M6 Cache Hierarchy Fingerprint](m6-arch-bench/results/cache_tiers_full_ext.png)
-
-### 핵심 관측 요약
-- **통일 메모리 Roofline (128 MB/배열)**: CPU STREAM 최대 `140.0~142.8 GB/s`, Metal GPU STREAM 최대 `149.2~150.7 GB/s`로 동일 DRAM 대역폭 경사선에 수렴.
-- **연산 피크**: CPU NEON FP32 (12T) `607.6 GFLOP/s` | Accelerate `cblas_sgemm` `2173.4 GFLOP/s` | Metal GPU FP32 FMA `4279.8 GFLOP/s` | MPS FP32 `4870.1 GFLOP/s` | Metal GPU FP16 FMA `7337.4 GFLOP/s` | MPS FP16 `20188.9 GFLOP/s`.
-- **Accelerate 공유 행렬 유닛 병목**: `BLAS_THREADING_SINGLE_THREADED` 동시 실행 스레드 `T=1→12` (`eff_cpu_threads=1.94→11.08`) 확장에도 합산 처리량이 `2155→2206→1382 GFLOP/s`로 포화·감소.
-- **QoS 스케줄링 격리**: `BACKGROUND` 6T 스트리밍 하에서 전경 `USER_INTERACTIVE` 변화는 `32KB~4MB`에서 `-0.2% ~ +1.9%`, `16MB` `+8.2%`에 그친 반면 `USER_INITIATED` 4T 스트리밍 하에서는 `80KB` `+254.6%`, `16MB` `+2132.5%`로 급등.
-
-## 알려진 한계 (초안 기준)
-- `coexec_bench`의 `dual_stream_bw`에서 `6T/12T` CPU 스트리밍은 4 MB 청크 공용 배열 순회로 인해 L2/SLC 재사용(`268.12 GB/s`)이 혼입됨 (`v2`에서 스레드별 비중첩 256 MB/배열 분할로 수정 예정).
-- `occupancy_tier_probe`의 `occ2ui_*`는 측정 중 메모리 할당 시스템콜/마이그레이션으로 순수 `64 KB` P-코어 절벽이 안정적으로 고정되지 않음 (`v2`에서 무할당 6-스레드 동시 배리어로 보완 예정).
-- `sudo powermetrics` 미실행 상태이므로 `freq_mhz` / `power_mw` / 실제 클러스터 거주율은 `N/A`(`null`).
-- 본 초안 데이터는 GUI 상주 프로세스 환경의 단발 실행이며 `git_commit`은 `null`.
+## 알려진 한계 및 미검증 항목
+- `sudo powermetrics` 미실행 상태이므로 `freq_mhz` / `power_mw` / 실제 클러스터 거주율은 모든 결과 파일에서 `N/A`(`null`)입니다.
+- `v2` 실행은 `git_commit=5289f69` / `git_dirty=true` 및 GUI 상주 프로세스 상태에서 수행된 단발 실행이며, 장시간(3~5분+) 열 스로틀링과 다중 프로세스 재시작 분산(CV)은 미검증입니다.
+- `par6_ui` 6개 동시 실행 시 `8 MB`에서 지연시간이 일제히 `~84 ns`로 상승한 현상은 6개 스레드 합산 `48 MB`의 공유 L2 압박과 DTLB 경합이 혼재된 결과로, 순수 단일 코어 L2 경계는 `occ0_ui` / 단일 스레드 곡선을 기준으로 해석해야 합니다.
