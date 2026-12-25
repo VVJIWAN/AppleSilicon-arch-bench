@@ -52,6 +52,29 @@ def judge(runs: Ratios) -> tuple[str, list[str]]:
     return (f"{fits[0]}과 부합 (하드웨어 카운터 부재로 확정 아님)" if len(fits) == 1 else "미규명 (단일 가설과 맞지 않음)"), notes
 
 
+def judge_confirm(runs: Ratios) -> list[str]:
+    """PLAN 8.5: every run must match H1 in every cell; 512 is the negative control."""
+    control = all(classify(run[("private", 512, JUDGE_T)]) == "정상" for run in runs)
+
+    def verdict(ns: tuple[int, ...]) -> str:
+        misses = []
+        for n in ns:
+            for i, run in enumerate(runs, 1):
+                p, s, d = (run[(l, n, JUDGE_T)] for l in LAYOUTS)
+                if p >= COLLAPSE:
+                    misses.append(f"r{i} N={n} private R={p:.2f}")
+                if s < RECOVER:
+                    misses.append(f"r{i} N={n} shared_ab R={s:.2f}")
+                if d >= RECOVER:
+                    misses.append(f"r{i} N={n} padded R={d:.2f}")
+        if not control:
+            return "무효 (음성 대조군 `N=512` 실패)"
+        return "H1 예측 확증" if not misses else "H1 예측 미확증 (" + "; ".join(misses) + ")"
+
+    return [f"**주 판정 (`N=1152, 1280`): {verdict((1152, 1280))}**", "",
+            f"**보조 판정 (처음 재는 `N=1216, 1408`): {verdict((1216, 1408))}**"]
+
+
 def self_test() -> None:
     def fake(collapsed: set[tuple[str, int]]) -> dict[tuple[str, int, int], float]:
         return {(l, n, JUDGE_T): (0.4 if (l, n) in collapsed else 1.0)
@@ -65,6 +88,18 @@ def self_test() -> None:
     assert judge([h3] * 3)[0].startswith("H3")
     assert judge([h1, h1, h2])[0].startswith("미규명")
     assert judge([fake(set())] * 3)[0].startswith("미규명")
+    def cf(over: dict[tuple[str, int], float]) -> dict[tuple[str, int, int], float]:
+        base = {"private": 0.5, "shared_ab": 1.0, "padded": 0.5}
+        r = {(l, n, JUDGE_T): base[l] for l in LAYOUTS for n in (1152, 1216, 1280, 1408)}
+        r[("private", 512, JUDGE_T)] = 1.1
+        r.update({(l, n, JUDGE_T): v for (l, n), v in over.items()})
+        return r
+    ok = judge_confirm([cf({})] * 3)
+    assert "예측 확증" in ok[0] and "예측 확증" in ok[2]
+    for bad in ({("private", 1152): 0.71}, {("shared_ab", 1280): 0.84}, {("padded", 1280): 0.9}):
+        res = judge_confirm([cf({}), cf({}), cf(bad)])
+        assert "미확증" in res[0] and "예측 확증" in res[2]
+    assert "무효" in judge_confirm([cf({("private", 512): 0.8})] * 3)[0]
     print("[analyze_sgemm_footprint] self-test PASS")
 
 
@@ -73,6 +108,7 @@ def main() -> int:
     ap.add_argument("--results-dir", default="results")
     ap.add_argument("--run-tags", default="", help="Comma-separated run tags")
     ap.add_argument("--out", default=None, help="Output Markdown path")
+    ap.add_argument("--confirm", action="store_true", help="Apply the PLAN 8.5 confirmatory criteria")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
@@ -89,8 +125,12 @@ def main() -> int:
 
     out = [f"# SGEMM 다중 스레드 급락 원인 분리 (`{', '.join(tags)}`)", "",
            f"- `(git_commit, git_dirty)`: `{sorted({x[2] for x in loaded})}`",
-           f"- 기준(PLAN 8.3, 사전 고정): `T={JUDGE_T}`에서 급락 `R < {COLLAPSE:.2f}`, 정상/회복 `R >= {RECOVER:.2f}`", ""]
-    if {1008, 1024, 1040, 1152, 1280} <= set(ns) and len(tags) >= 3:
+           f"- 기준(PLAN {'8.5' if args.confirm else '8.3'}, 사전 고정): `T={JUDGE_T}`에서 급락 `R < {COLLAPSE:.2f}`, 정상/회복 `R >= {RECOVER:.2f}`", ""]
+    if args.confirm:
+        if not {512, 1152, 1216, 1280, 1408} <= set(ns) or len(tags) != 3:
+            ap.error("--confirm needs exactly 3 '--suite confirm' runs")
+        out += [*judge_confirm(runs), ""]
+    elif {1008, 1024, 1040, 1152, 1280} <= set(ns) and len(tags) >= 3:
         verdict, notes = judge(runs)
         out += [f"**판정: {verdict}**", "", *(f"- {n}" for n in notes), ""]
     else:

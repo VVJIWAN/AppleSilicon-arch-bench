@@ -96,17 +96,32 @@ int main(int argc, char **argv) {
 
     /* Smoke deliberately avoids the region under study, so it cannot preview the result */
     static const int full_N[] = {512, 640, 768, 896, 1008, 1024, 1040, 1152, 1280};
+    static const int confirm_N[] = {512, 1152, 1216, 1280, 1408}; /* PLAN 8.5 */
     static const int smoke_N[] = {256, 512};
     static const int threads[] = {1, 2, 3, 4, 6};
-    const int *Ns = opts.is_full ? full_N : smoke_N;
-    const size_t n_N = opts.is_full ? sizeof(full_N) / sizeof(full_N[0]) : sizeof(smoke_N) / sizeof(smoke_N[0]);
-    const int rounds = opts.is_full ? 9 : 2;
+    const bool confirm = (strcmp(opts.suite, "confirm") == 0);
+    if (!confirm && strcmp(opts.suite, "all") != 0) {
+        fprintf(stderr, "[sgemm_footprint] unknown suite: %s (use all or confirm)\n", opts.suite);
+        return 1;
+    }
+    const int *Ns = smoke_N;
+    size_t n_N = sizeof(smoke_N) / sizeof(smoke_N[0]);
+    int rounds = 2;
+    if (opts.is_full && confirm) {
+        Ns = confirm_N;
+        n_N = sizeof(confirm_N) / sizeof(confirm_N[0]);
+        rounds = 15;
+    } else if (opts.is_full) {
+        Ns = full_N;
+        n_N = sizeof(full_N) / sizeof(full_N[0]);
+        rounds = 9;
+    }
 
     bench_meta_t meta;
     bench_meta_collect_start(&meta, "sgemm_footprint", opts.mode_name);
     uint64_t t_start = bench_now_ns();
 
-    const size_t max_dim = 1280 + PAD_FLOATS;
+    const size_t max_dim = 1408 + PAD_FLOATS;
     const size_t max_elems = max_dim * max_dim;
     float *A[MAX_T] = {0}, *B[MAX_T] = {0}, *C[MAX_T] = {0};
     for (int t = 0; t < MAX_T; ++t) {
