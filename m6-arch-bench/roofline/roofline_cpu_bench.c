@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CACHELINE_BYTES 128
@@ -140,6 +141,44 @@ static void *neon_peak_worker_fn(void *arg) {
     float32x4_t s = vaddq_f32(vaddq_f32(vaddq_f32(v0, v1), vaddq_f32(v2, v3)),
                               vaddq_f32(vaddq_f32(v4, v5), vaddq_f32(v6, v7)));
     s = vaddq_f32(s, vaddq_f32(vaddq_f32(v8, v9), vaddq_f32(v10, v11)));
+    bench_do_not_optimize_f32(vgetq_lane_f32(s, 0) + vgetq_lane_f32(s, 3));
+    return NULL;
+}
+
+/* Throughput peak: 24 accumulating streams (enough in-flight FMAs to cover latency x pipes)
+   and chunked dynamic work sharing, so fast cores are not left idle waiting for E-core stragglers. */
+#define NEON_DYN_CHUNK_ITERS 20000ULL
+#define NEON_DYN_FLOPS_PER_ITER 192.0 /* 24 vectors * 4 lanes * 2 FLOPs */
+
+typedef struct {
+    qos_class_t qos;
+    _Atomic int *ready;
+    _Atomic int *go;
+    _Atomic int64_t *chunks_left;
+} neon_dyn_worker_t;
+
+static void *neon_dyn_worker_fn(void *arg) {
+    neon_dyn_worker_t *w = (neon_dyn_worker_t *)arg;
+    bench_set_current_thread_qos(w->qos, NULL);
+    const float32x4_t m = vdupq_n_f32(g_fp_mult);
+    const float32x4_t a = vdupq_n_f32(g_fp_add);
+#define NEON24(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) \
+                  X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23)
+#define NEON_DECL(k) float32x4_t v##k = vdupq_n_f32(1.0f + 0.01f * (float)(k));
+#define NEON_STEP(k) v##k = vfmaq_f32(v##k, m, a);
+#define NEON_SUM(k) s = vaddq_f32(s, v##k);
+    NEON24(NEON_DECL)
+    atomic_fetch_add_explicit(w->ready, 1, memory_order_release);
+    while (atomic_load_explicit(w->go, memory_order_acquire) == 0) {
+        /* spin wait */
+    }
+    while (atomic_fetch_sub_explicit(w->chunks_left, 1, memory_order_relaxed) > 0) {
+        for (uint64_t i = 0; i < NEON_DYN_CHUNK_ITERS; ++i) {
+            NEON24(NEON_STEP)
+        }
+    }
+    float32x4_t s = vdupq_n_f32(0.0f);
+    NEON24(NEON_SUM)
     bench_do_not_optimize_f32(vgetq_lane_f32(s, 0) + vgetq_lane_f32(s, 3));
     return NULL;
 }
@@ -284,6 +323,11 @@ static double rusage_cpu_sec(void) {
            (double)ru.ru_stime.tv_sec + (double)ru.ru_stime.tv_usec / 1e6;
 }
 
+/* CPU time of the calling thread only (excludes occupancy spinners in the same process) */
+static double thread_cpu_sec(void) {
+    return (double)clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1e9;
+}
+
 typedef struct {
     _Atomic int *running;
     _Atomic int *stop;
@@ -313,6 +357,9 @@ typedef struct {
     int iters;
     int warmup;
     int reps;
+    /* true: process-wide CPU time (also sees BLAS helper threads); only valid without spinners.
+       false: calling-thread CPU time (cannot see helper threads). */
+    bool process_cpu;
     float *A, *B, *C;
     _Atomic int *ready;
     _Atomic int *go;
@@ -332,12 +379,12 @@ static void *st_gemm_probe_fn(void *arg) {
     double flops = 2.0 * (double)N * (double)N * (double)N;
     double bytes = 3.0 * (double)count * sizeof(float);
     for (int r = 0; r < p->warmup + p->reps; ++r) {
-        double cpu0 = rusage_cpu_sec();
+        double cpu0 = p->process_cpu ? rusage_cpu_sec() : thread_cpu_sec();
         uint64_t t0 = bench_now_ns();
         cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
                     N, N, N, 1.0f, p->A, N, p->B, N, 0.0f, p->C, N);
         uint64_t t1 = bench_now_ns();
-        double cpu1 = rusage_cpu_sec();
+        double cpu1 = p->process_cpu ? rusage_cpu_sec() : thread_cpu_sec();
         bench_do_not_optimize_f32(p->C[count / 2] + p->C[count - 1]);
         double dt_ns = (double)((t1 > t0) ? (t1 - t0) : 1);
         if (r >= p->warmup) {
@@ -465,6 +512,7 @@ static void run_accelerate_scaling(bool is_full, int warmup, int reps, int ncpu)
             memset(&ctx, 0, sizeof(ctx));
             ctx.qos = st_profiles[pi].qos;
             ctx.N = N;
+            ctx.process_cpu = (st_profiles[pi].spinners == 0);
             ctx.warmup = warmup;
             ctx.reps = reps;
             ctx.A = A; ctx.B = B; ctx.C = C;
@@ -490,11 +538,14 @@ static void run_accelerate_scaling(bool is_full, int warmup, int reps, int ncpu)
         }
     }
 
-    /* 3) Parallel independent single-threaded cblas_sgemm (N=1024) across T threads */
+    /* 3) Parallel independent single-threaded cblas_sgemm across T threads.
+       N=256/512 are footprint controls: they separate matrix-unit saturation (all N) from the
+       N=1024-only decline caused by the 12 MB/thread working set. */
     static const int par_threads[] = {1, 2, 3, 4, 6, 8, 12};
-    const int par_N = 1024;
-    const int par_K = is_full ? 4 : 1;
-    const size_t par_count = (size_t)par_N * (size_t)par_N;
+    static const struct { int N, k_full, k_smoke; } par_cfgs[] = {
+        {1024, 4, 1}, {512, 32, 8}, {256, 250, 60},
+    };
+    const size_t par_count = (size_t)1024 * (size_t)1024; /* largest N */
     const size_t par_bytes = par_count * sizeof(float);
     float *pA[12] = {0}, *pB[12] = {0}, *pC[12] = {0};
     for (int t = 0; t < 12; ++t) {
@@ -509,10 +560,13 @@ static void run_accelerate_scaling(bool is_full, int warmup, int reps, int ncpu)
         }
     }
 
+    for (size_t ci = 0; ci < sizeof(par_cfgs) / sizeof(par_cfgs[0]); ++ci) {
+    const int par_N = par_cfgs[ci].N;
+    const int par_K = is_full ? par_cfgs[ci].k_full : par_cfgs[ci].k_smoke;
     for (size_t ti = 0; ti < sizeof(par_threads) / sizeof(par_threads[0]); ++ti) {
         int T = par_threads[ti];
         double total_flops = (double)T * (double)par_K * 2.0 * (double)par_N * (double)par_N * (double)par_N;
-        double total_bytes = (double)T * (double)par_K * 3.0 * (double)par_bytes;
+        double total_bytes = (double)T * (double)par_K * 3.0 * (double)((size_t)par_N * (size_t)par_N * sizeof(float));
         double ms_s[32], bw_s[32], gf_s[32], eff_s[32];
         int par_reps = is_full ? reps : 3;
         int par_warm = is_full ? warmup : 1;
@@ -550,6 +604,7 @@ static void run_accelerate_scaling(bool is_full, int warmup, int reps, int ncpu)
                          bench_compute_stats(bw_s, (size_t)par_reps),
                          bench_compute_stats(gf_s, (size_t)par_reps),
                          eff_st.median);
+    }
     }
     for (int t = 0; t < 12; ++t) {
         free(pA[t]); free(pB[t]); free(pC[t]);
@@ -669,7 +724,8 @@ int main(int argc, char **argv) {
         free(b);
         free(c);
 
-        /* 2. Register-resident NEON FP32 FMA compute peak */
+        /* 2. Register-resident NEON FP32 FMA, 12 streams, FIXED work per thread. Completion is gated by
+           the slowest core, so multi-thread rows are a lower bound, not a peak (see 2b). */
         const uint64_t neon_iters = opts.is_full ? 20000000ULL : 4000000ULL;
         for (size_t ti = 0; ti < sizeof(thread_counts) / sizeof(thread_counts[0]); ++ti) {
             int T = thread_counts[ti];
@@ -704,6 +760,48 @@ int main(int argc, char **argv) {
             }
             push_roof_row("cpu_neon", "neon_fp32_fma_peak", "USER_INTERACTIVE", T,
                           (size_t)neon_iters, bytes, flops,
+                          bench_compute_stats(ms_s, (size_t)reps),
+                          bench_compute_stats(bw_s, (size_t)reps),
+                          bench_compute_stats(gf_s, (size_t)reps));
+        }
+
+        /* 2b. Dynamic-work 24-stream NEON FP32 FMA throughput peak */
+        const int64_t dyn_chunks_per_thread = opts.is_full ? 500 : 100;
+        for (size_t ti = 0; ti < sizeof(thread_counts) / sizeof(thread_counts[0]); ++ti) {
+            int T = thread_counts[ti];
+            const int64_t total_chunks = (int64_t)T * dyn_chunks_per_thread;
+            double flops = (double)total_chunks * (double)NEON_DYN_CHUNK_ITERS * NEON_DYN_FLOPS_PER_ITER;
+            double bytes = (double)T * 128.0;
+            double ms_s[32], bw_s[32], gf_s[32];
+
+            for (int r = 0; r < warmup + reps; ++r) {
+                pthread_t tids[16];
+                neon_dyn_worker_t args[16];
+                _Atomic int ready = 0;
+                _Atomic int go = 0;
+                _Atomic int64_t chunks_left = total_chunks;
+                for (int t = 0; t < T; ++t) {
+                    args[t].qos = QOS_CLASS_USER_INTERACTIVE;
+                    args[t].ready = &ready;
+                    args[t].go = &go;
+                    args[t].chunks_left = &chunks_left;
+                    pthread_create(&tids[t], NULL, neon_dyn_worker_fn, &args[t]);
+                }
+                while (atomic_load_explicit(&ready, memory_order_acquire) < T) {}
+                uint64_t t0 = bench_now_ns();
+                atomic_store_explicit(&go, 1, memory_order_release);
+                for (int t = 0; t < T; ++t) pthread_join(tids[t], NULL);
+                uint64_t t1 = bench_now_ns();
+
+                double dt_ns = (double)((t1 > t0) ? (t1 - t0) : 1);
+                if (r >= warmup) {
+                    ms_s[r - warmup] = dt_ns / 1e6;
+                    bw_s[r - warmup] = bytes / dt_ns;
+                    gf_s[r - warmup] = flops / dt_ns;
+                }
+            }
+            push_roof_row("cpu_neon", "neon_fp32_fma_peak_dyn", "USER_INTERACTIVE", T,
+                          (size_t)total_chunks, bytes, flops,
                           bench_compute_stats(ms_s, (size_t)reps),
                           bench_compute_stats(bw_s, (size_t)reps),
                           bench_compute_stats(gf_s, (size_t)reps));

@@ -15,6 +15,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from analyze_results import load_jsonl, parallel_blas_leaked
+
 
 def load_csv(path: Path) -> list[dict[str, str]]:
     if not path.exists():
@@ -100,9 +102,9 @@ def extract_key_metrics(res_dir: Path, tag: str) -> list[tuple[str, str, float |
         ("roofline_cpu: accelerate_sgemm_mt (N=2048)", "GFLOP/s",
          val(rcpu, "gflops_median", kernel="accelerate_sgemm_mt", problem_size="2048")),
         ("roofline_cpu: accelerate_sgemm_par (T=2)", "GFLOP/s",
-         val(rcpu, "gflops_median", kernel="accelerate_sgemm_parallel", threads="2")),
+         val(rcpu, "gflops_median", kernel="accelerate_sgemm_parallel", threads="2", problem_size="1024")),
         ("roofline_cpu: accelerate_sgemm_par (T=12)", "GFLOP/s",
-         val(rcpu, "gflops_median", kernel="accelerate_sgemm_parallel", threads="12")),
+         val(rcpu, "gflops_median", kernel="accelerate_sgemm_parallel", threads="12", problem_size="1024")),
         ("roofline_gpu: gpu_stream_triad (128MB)", "GB/s",
          val(rgpu, "bandwidth_median_gbps", kernel="gpu_stream_triad")),
         ("roofline_gpu: gpu_fp32_fma_peak", "GFLOP/s",
@@ -259,6 +261,12 @@ def main() -> int:
             repro_csv_rows.append(row_dict)
         lines.append("")
 
+        if any(m.get("git_dirty") for m in metas if m):
+            lines.append("- **절차 위반 고지**: PLAN 7.1은 클린 커밋 실행을 요구하지만 위 실행은 `git_dirty=true`였다. 실행 바이너리의 소스를 커밋만으로 특정할 수 없다.")
+        if any(parallel_blas_leaked(load_jsonl(res_dir / f"roofline_cpu_{t}.jsonl")) for t in run_tags):
+            lines.append("- **무효 지표**: `accelerate_sgemm_par` 행은 BLAS 스레드 설정이 워커에 적용되지 않은 구버전 결과다.")
+        lines.append("")
+
         repro_csv = out_dir / f"reproducibility_{args.out_tag}.csv"
         fieldnames = ["metric", "unit"] + run_tags + ["mean", "median", "std", "cv_pct"]
         with repro_csv.open("w", encoding="utf-8", newline="") as f:
@@ -304,7 +312,7 @@ def main() -> int:
             ss, se = t_meta.get("swap_start"), t_meta.get("swap_end")
             if ss and se:
                 lines.append(f"- Swap (`vm.swapusage`): start `{ss['used_mb']:.2f} MB` → end `{se['used_mb']:.2f} MB`")
-        lines.append("- 참고: `cpu_12t_neon_solo`/`soc_combined`의 CPU 스레드는 100% 레지스터 상주 FMA이므로 메모리 대역폭 경합이 배제된 순수 SoC 열/전력 예산 영향을 반영한다.")
+        lines.append("- 참고: `cpu_12t_neon_solo`/`soc_combined`의 CPU 스레드는 레지스터 상주 FMA라 CPU발 메모리 대역폭 경합은 배제된다. 다만 단일 실행·고정 페이즈 순서이고, GPU 제출 스레드가 CPU 12T와 코어를 다투며, 이 구간의 전력·클럭을 재지 않았으므로 저하 원인(열/전력 예산 공유)은 가설이며 미규명이다.")
         lines.append("")
 
     out_md = out_dir / f"reproducibility_and_thermal_{args.out_tag}.md"

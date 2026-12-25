@@ -34,28 +34,28 @@
 ### 2.2 캐시 경계 지문 (`ns_per_hop`)
 | Profile | Inferred Tier (Heuristic) | Evidence | 32KB | 64KB | 80KB | 96KB | 112KB | 128KB | 160KB | 4MB | 8MB | 12MB | 16MB | 20MB | 24MB | 32MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `occ0_ui` | Super candidate (L1D<=128KB) | base=1.25ns, L1_jump=160KB, L2_jump=20MB | 1.25 | 1.26 | 1.25 | 1.25 | 1.25 | 1.30 | 2.41 | 6.57 | 6.99 | 7.13 | 7.21 | 13.81 | 20.87 | 36.51 |
+| `occ0_ui` | Super candidate (L1D<=128KB) | base=1.26ns, L1_jump=160KB, L2_jump=20MB | 1.25 | 1.26 | 1.25 | 1.25 | 1.25 | 1.30 | 2.41 | 6.57 | 6.99 | 7.13 | 7.21 | 13.81 | 20.87 | 36.51 |
 | `occ2ui_init` | Super candidate (L1D<=128KB) | base=1.33ns, L1_jump=128KB, L2_jump=20MB | 1.33 | 1.33 | 1.33 | 1.33 | 1.33 | 2.00 | 3.42 | 7.11 | 7.42 | 7.74 | 7.84 | 10.92 | 18.72 | 35.30 |
-| `occ2ui_def` | Super candidate (L1D<=128KB) | base=1.33ns, L1_jump=160KB, L2_jump=20MB | 1.33 | 1.34 | 1.33 | 1.33 | 1.33 | 1.39 | 3.01 | 7.08 | 7.50 | 7.70 | 7.90 | 12.26 | 19.64 | 34.60 |
-| `occ2ui_bg` | Super candidate (L1D<=128KB) | base=1.33ns, L1_jump=160KB, L2_jump=20MB | 1.33 | 1.34 | 1.33 | 1.34 | 1.33 | 1.38 | 3.02 | 7.08 | 7.50 | 7.70 | 7.86 | 14.46 | 19.94 | 35.08 |
-| `occ6ui_util` | Performance candidate (L1D<=64KB) | base=1.34ns, L1_jump=80KB, L2_jump=20MB | 1.34 | 1.40 | 2.52 | 1.34 | 4.86 | 2.14 | 3.29 | 7.13 | 7.83 | 8.04 | 8.01 | 15.78 | 20.72 | 33.02 |
+| `occ2ui_def` | Super candidate (L1D<=128KB) | base=1.34ns, L1_jump=160KB, L2_jump=20MB | 1.33 | 1.34 | 1.33 | 1.33 | 1.33 | 1.39 | 3.01 | 7.08 | 7.50 | 7.70 | 7.90 | 12.26 | 19.64 | 34.60 |
+| `occ2ui_bg` | Super candidate (L1D<=128KB) | base=1.34ns, L1_jump=160KB, L2_jump=20MB | 1.33 | 1.34 | 1.33 | 1.34 | 1.33 | 1.38 | 3.02 | 7.08 | 7.50 | 7.70 | 7.86 | 14.46 | 19.94 | 35.08 |
+| `occ6ui_util` | Ambiguous (non-monotonic: tier migration) | base=1.40ns, L1_jump=80KB, L2_jump=20MB | 1.34 | 1.40 | 2.52 | 1.34 | 4.86 | 2.14 | 3.29 | 7.13 | 7.83 | 8.04 | 8.01 | 15.78 | 20.72 | 33.02 |
 
 ### 2.3 동시 6-스레드 무할당 계층 지문 (`parallel_tier_fingerprint`, Exp 1H)
 
 | Thread Label | QoS | indep_fp32 (GF/s) | Inferred Tier | L1/L2 Step | 32KB | 64KB | 80KB | 96KB | 112KB | 128KB | 160KB | 4MB | 8MB | 12MB | 16MB | 20MB | 24MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `par6_bg_t0` | `BACKGROUND` | `110.0` | Super candidate (L1D<=128KB) | base=1.25ns, L1_jump=160KB, L2_jump=24MB | 1.25 | 1.25 | 1.25 | 1.25 | 1.25 | 1.30 | 2.42 | 6.69 | 6.99 | 7.37 | 7.26 | 8.41 | 17.46 |
-| `par6_bg_t1` | `BACKGROUND` | `10.7` | Performance candidate (L1D<=64KB) | base=2.36ns, L1_jump=48KB, L2_jump=16MB | 2.36 | 5.15 | 5.17 | 5.39 | 14.71 | 16.69 | 18.43 | 111.78 | 157.23 | 150.50 | 164.25 | 160.35 | 144.66 |
-| `par6_bg_t2` | `BACKGROUND` | `10.6` | Performance candidate (L1D<=64KB) | base=2.36ns, L1_jump=48KB, L2_jump=12MB | 2.36 | 5.16 | 5.16 | 5.42 | 14.05 | 16.51 | 18.30 | 110.34 | 149.54 | 156.29 | 166.17 | 158.03 | 145.57 |
-| `par6_bg_t3` | `BACKGROUND` | `10.7` | Performance candidate (L1D<=64KB) | base=2.31ns, L1_jump=48KB, L2_jump=12MB | 2.31 | 5.15 | 5.16 | 5.39 | 15.85 | 17.10 | 18.47 | 78.00 | 152.09 | 149.31 | 164.27 | 158.81 | 143.37 |
-| `par6_bg_t4` | `BACKGROUND` | `10.6` | Performance candidate (L1D<=64KB) | base=2.33ns, L1_jump=48KB, L2_jump=16MB | 2.33 | 5.16 | 5.17 | 5.42 | 14.46 | 17.22 | 18.20 | 116.40 | 156.08 | 147.88 | 163.01 | 159.13 | 142.00 |
-| `par6_bg_t5` | `BACKGROUND` | `10.6` | Performance candidate (L1D<=64KB) | base=2.43ns, L1_jump=64KB, L2_jump=16MB | 2.43 | 5.17 | 5.17 | 5.47 | 14.12 | 16.06 | 20.27 | 117.83 | 146.32 | 149.25 | 165.22 | 158.52 | 143.26 |
-| `par6_ui_t0` | `USER_INTERACTIVE` | `96.4` | Performance candidate (L1D<=64KB) | base=1.34ns, L1_jump=80KB, L2_jump=12MB | 1.34 | 1.39 | 3.33 | 2.32 | 2.99 | 1.62 | 5.51 | 7.56 | 53.75 | 79.26 | 87.16 | 86.56 | 87.09 |
-| `par6_ui_t1` | `USER_INTERACTIVE` | `84.1` | Efficiency candidate (L1D<=96KB) | base=1.34ns, L1_jump=112KB, L2_jump=12MB | 1.34 | 1.43 | 1.42 | 1.34 | 2.63 | 1.75 | 4.33 | 7.54 | 65.68 | 79.56 | 87.16 | 86.96 | 87.00 |
-| `par6_ui_t2` | `USER_INTERACTIVE` | `82.7` | Efficiency candidate (L1D<=96KB) | base=1.34ns, L1_jump=96KB, L2_jump=12MB | 1.34 | 1.42 | 1.78 | 3.77 | 1.89 | 2.08 | 4.06 | 7.31 | 47.97 | 77.13 | 85.42 | 86.51 | 86.94 |
-| `par6_ui_t3` | `USER_INTERACTIVE` | `93.2` | Performance candidate (L1D<=64KB) | base=1.34ns, L1_jump=80KB, L2_jump=12MB | 1.34 | 1.42 | 3.31 | 1.34 | 2.68 | 1.41 | 5.09 | 7.54 | 51.16 | 79.28 | 86.93 | 85.75 | 87.04 |
-| `par6_ui_t4` | `USER_INTERACTIVE` | `81.3` | Efficiency candidate (L1D<=96KB) | base=1.34ns, L1_jump=96KB, L2_jump=12MB | 1.34 | 1.42 | 1.86 | 4.33 | 1.69 | 3.77 | 3.47 | 7.52 | 7.73 | 79.08 | 86.02 | 86.95 | 87.05 |
-| `par6_ui_t5` | `USER_INTERACTIVE` | `81.3` | Efficiency candidate (L1D<=96KB) | base=1.34ns, L1_jump=112KB, L2_jump=12MB | 1.34 | 1.35 | 1.36 | 1.44 | 3.16 | 2.23 | 3.48 | 7.63 | 59.88 | 78.59 | 86.36 | 86.78 | 86.88 |
+| `par6_bg_t1` | `BACKGROUND` | `10.7` | Efficiency candidate (L1D<=96KB) | base=5.15ns, L1_jump=112KB, L2_jump=16MB | 2.36 | 5.15 | 5.17 | 5.39 | 14.71 | 16.69 | 18.43 | 111.78 | 157.23 | 150.50 | 164.25 | 160.35 | 144.66 |
+| `par6_bg_t2` | `BACKGROUND` | `10.6` | Efficiency candidate (L1D<=96KB) | base=5.16ns, L1_jump=112KB, L2_jump=12MB | 2.36 | 5.16 | 5.16 | 5.42 | 14.05 | 16.51 | 18.30 | 110.34 | 149.54 | 156.29 | 166.17 | 158.03 | 145.57 |
+| `par6_bg_t3` | `BACKGROUND` | `10.7` | Efficiency candidate (L1D<=96KB) | base=5.15ns, L1_jump=112KB, L2_jump=12MB | 2.31 | 5.15 | 5.16 | 5.39 | 15.85 | 17.10 | 18.47 | 78.00 | 152.09 | 149.31 | 164.27 | 158.81 | 143.37 |
+| `par6_bg_t4` | `BACKGROUND` | `10.6` | Efficiency candidate (L1D<=96KB) | base=5.16ns, L1_jump=112KB, L2_jump=16MB | 2.33 | 5.16 | 5.17 | 5.42 | 14.46 | 17.22 | 18.20 | 116.40 | 156.08 | 147.88 | 163.01 | 159.13 | 142.00 |
+| `par6_bg_t5` | `BACKGROUND` | `10.6` | Efficiency candidate (L1D<=96KB) | base=5.17ns, L1_jump=112KB, L2_jump=16MB | 2.43 | 5.17 | 5.17 | 5.47 | 14.12 | 16.06 | 20.27 | 117.83 | 146.32 | 149.25 | 165.22 | 158.52 | 143.26 |
+| `par6_ui_t0` | `USER_INTERACTIVE` | `96.4` | Ambiguous (non-monotonic: tier migration) | base=1.39ns, L1_jump=80KB, L2_jump=12MB | 1.34 | 1.39 | 3.33 | 2.32 | 2.99 | 1.62 | 5.51 | 7.56 | 53.75 | 79.26 | 87.16 | 86.56 | 87.09 |
+| `par6_ui_t1` | `USER_INTERACTIVE` | `84.1` | Ambiguous (non-monotonic: tier migration) | base=1.43ns, L1_jump=112KB, L2_jump=12MB | 1.34 | 1.43 | 1.42 | 1.34 | 2.63 | 1.75 | 4.33 | 7.54 | 65.68 | 79.56 | 87.16 | 86.96 | 87.00 |
+| `par6_ui_t2` | `USER_INTERACTIVE` | `82.7` | Ambiguous (non-monotonic: tier migration) | base=1.42ns, L1_jump=96KB, L2_jump=12MB | 1.34 | 1.42 | 1.78 | 3.77 | 1.89 | 2.08 | 4.06 | 7.31 | 47.97 | 77.13 | 85.42 | 86.51 | 86.94 |
+| `par6_ui_t3` | `USER_INTERACTIVE` | `93.2` | Ambiguous (non-monotonic: tier migration) | base=1.42ns, L1_jump=80KB, L2_jump=12MB | 1.34 | 1.42 | 3.31 | 1.34 | 2.68 | 1.41 | 5.09 | 7.54 | 51.16 | 79.28 | 86.93 | 85.75 | 87.04 |
+| `par6_ui_t4` | `USER_INTERACTIVE` | `81.3` | Ambiguous (non-monotonic: tier migration) | base=1.42ns, L1_jump=96KB, L2_jump=12MB | 1.34 | 1.42 | 1.86 | 4.33 | 1.69 | 3.77 | 3.47 | 7.52 | 7.73 | 79.08 | 86.02 | 86.95 | 87.05 |
+| `par6_ui_t5` | `USER_INTERACTIVE` | `81.3` | Efficiency candidate (L1D<=96KB) | base=1.35ns, L1_jump=112KB, L2_jump=12MB | 1.34 | 1.35 | 1.36 | 1.44 | 3.16 | 2.23 | 3.48 | 7.63 | 59.88 | 78.59 | 86.36 | 86.78 | 86.88 |
 
 ## 3. 단일 스레드 QoS 정규화 비교
 
@@ -115,26 +115,29 @@
 
 - Roofline 플롯: `roofline_pm_v3.png`
 - CPU STREAM 최대: `145.22 GB/s` / Metal GPU STREAM 최대: `149.48 GB/s`
-- CPU NEON FP32 피크: `620.01 GFLOP/s`
-- CPU Accelerate MT SGEMM 최대: `2247.99 GFLOP/s` / Parallel SGEMM 최대: `2178.85 GFLOP/s`
+- CPU NEON FP32 피크 (동적 분배, 24-스트림): `N/A` / 고정 작업량 (12-스트림, 가장 느린 코어에 묶인 하한): `620.01 GFLOP/s`
+- CPU Accelerate MT SGEMM 최대: `2247.99 GFLOP/s` / Parallel SGEMM 최대: `N/A`
 - Metal GPU `gpu_fp32_fma_peak`: `4341.23 GFLOP/s` / `gpu_fp16_fma_peak`: `8282.95 GFLOP/s`
 - Metal GPU `mps_sgemm` (FP32) 최대: `4876.66 GFLOP/s` / `mps_hgemm` (FP16) 최대: `20462.38 GFLOP/s`
 
 ### 6.1 Accelerate (`cblas_sgemm`) 스레딩·계층·병렬 스케일링
+
+> **무효 행 주의**: 이 실행은 `BLASSetThreading`을 메인 스레드에만 적용해 `accelerate_sgemm_st`/`accelerate_sgemm_parallel`이 실제로는 멀티스레드로 동작했다. `_st`의 원본 `eff_cpu_threads=1.0`은 측정값이 아닌 상수라 `N/A`로 표기한다. 유효한 값은 `roofline_cpu_audit_r1~r3`를 사용한다.
+
 | Kernel | Profile/QoS | Threads | N | Time Med (ms) | GFLOP/s Med | GFLOP/s IQR | eff_cpu_threads |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `accelerate_sgemm_mt` | `ACCEL_MT` | `12` | `512` | `0.153` | `1749.2` | `2.1` | `1.00` |
 | `accelerate_sgemm_mt` | `ACCEL_MT` | `12` | `1024` | `0.982` | `2186.4` | `4.7` | `1.96` |
 | `accelerate_sgemm_mt` | `ACCEL_MT` | `12` | `2048` | `7.642` | `2248.0` | `4.9` | `1.98` |
 | `accelerate_sgemm_mt` | `ACCEL_MT` | `12` | `4096` | `63.055` | `2179.7` | `2.0` | `1.99` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC0_UI` | `1` | `1024` | `0.982` | `2187.4` | `5.6` | `1.00` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC0_UI` | `1` | `2048` | `7.694` | `2232.9` | `10.9` | `1.00` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_INIT` | `1` | `1024` | `0.991` | `2167.7` | `3.7` | `1.00` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_INIT` | `1` | `2048` | `8.099` | `2121.1` | `45.3` | `1.00` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_BG` | `1` | `1024` | `1.136` | `1891.0` | `8.6` | `1.00` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_BG` | `1` | `2048` | `9.790` | `1754.8` | `8.9` | `1.00` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC6_UTIL` | `1` | `1024` | `0.972` | `2209.2` | `5.0` | `1.00` |
-| `accelerate_sgemm_st` | `ACCEL_ST_OCC6_UTIL` | `1` | `2048` | `11.372` | `1510.7` | `893.9` | `1.00` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC0_UI` | `1` | `1024` | `0.982` | `2187.4` | `5.6` | `N/A` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC0_UI` | `1` | `2048` | `7.694` | `2232.9` | `10.9` | `N/A` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_INIT` | `1` | `1024` | `0.991` | `2167.7` | `3.7` | `N/A` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_INIT` | `1` | `2048` | `8.099` | `2121.1` | `45.3` | `N/A` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_BG` | `1` | `1024` | `1.136` | `1891.0` | `8.6` | `N/A` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC2_BG` | `1` | `2048` | `9.790` | `1754.8` | `8.9` | `N/A` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC6_UTIL` | `1` | `1024` | `0.972` | `2209.2` | `5.0` | `N/A` |
+| `accelerate_sgemm_st` | `ACCEL_ST_OCC6_UTIL` | `1` | `2048` | `11.372` | `1510.7` | `893.9` | `N/A` |
 | `accelerate_sgemm_parallel` | `ACCEL_PAR_UI` | `1` | `1024` | `3.942` | `2178.8` | `3.2` | `1.95` |
 | `accelerate_sgemm_parallel` | `ACCEL_PAR_UI` | `2` | `1024` | `7.888` | `2178.0` | `43.1` | `3.13` |
 | `accelerate_sgemm_parallel` | `ACCEL_PAR_UI` | `3` | `1024` | `12.235` | `2106.2` | `86.0` | `4.52` |

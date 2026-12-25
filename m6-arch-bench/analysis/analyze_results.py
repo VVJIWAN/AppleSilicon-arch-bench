@@ -62,24 +62,34 @@ def fmt_bytes(b: int) -> str:
 
 
 def infer_tier_from_cache(curve: list[tuple[int, float]]) -> tuple[str, str]:
-    """Heuristic L1D/L2 step-based tier inference. NOT PMU ground truth.
+    """Heuristic L1D-step tier inference. NOT PMU ground truth.
 
-    L2 jump compares sizes >= 12MB against the 4MB L2-DTLB baseline (>= 1.35x)
-    so the 1MB->4MB step is not misclassified as an 8MB L2 overflow.
+    The label uses the L1D step only. The L2 jump (>= 12MB vs the 4MB baseline, >= 1.35x)
+    is reported as evidence but does not affect the label.
+
+    Every tier's L1D holds <= 64KB, so that region should be flat. When clock changes make it
+    uneven, the slowest plateau value is the baseline, so a fast outlier cannot fake a step.
+    A curve that falls back below the threshold after its first step is not a cache-capacity
+    curve (the thread migrated between tiers) and is labelled Ambiguous.
     """
     if not curve:
         return ("N/A", "no cache curve")
     curve = sorted(curve, key=lambda x: x[0])
-    base_pts = [lat for sz, lat in curve if sz in (16384, 32768)]
+    base_pts = [lat for sz, lat in curve if sz <= 65536]
     if not base_pts:
-        return ("확인 불가", "missing 16KB/32KB baseline")
-    base = float(np.median(base_pts))
+        return ("확인 불가", "missing <=64KB baseline")
+    base = max(base_pts)
 
     l1_jump_sz = None
+    non_monotonic = False
     for sz, lat in curve:
-        if 49152 <= sz <= 262144 and lat >= base * 1.45:
-            l1_jump_sz = sz
-            break
+        if not 65536 < sz <= 262144:
+            continue
+        if lat >= base * 1.45:
+            if l1_jump_sz is None:
+                l1_jump_sz = sz
+        elif l1_jump_sz is not None:
+            non_monotonic = True
 
     pmap = {sz: lat for sz, lat in curve}
     l2_base = pmap.get(4 * 1024 * 1024)
@@ -92,6 +102,8 @@ def infer_tier_from_cache(curve: list[tuple[int, float]]) -> tuple[str, str]:
 
     if l1_jump_sz is None:
         inferred = "Ambiguous (no L1D jump <=256KB)"
+    elif non_monotonic:
+        inferred = "Ambiguous (non-monotonic: tier migration)"
     elif l1_jump_sz <= 81920:
         inferred = "Performance candidate (L1D<=64KB)"
     elif l1_jump_sz <= 114688:
@@ -195,16 +207,32 @@ def generate_cache_tiers_plot(tier_rows: list[dict[str, str]], out_png: Path, ta
     return True
 
 
+def parallel_blas_leaked(cpu_jsonl: list[dict[str, Any]]) -> bool:
+    """True when the T=1 'single-threaded' sgemm used >1.5 CPUs.
+
+    BLASSetThreading is thread-local; early runs set it only on the main thread, so their
+    accelerate_sgemm_st / _parallel rows were really multi-threaded (and the _st
+    eff_cpu_threads was a hardcoded 1.0).
+    """
+    return any(
+        o.get("kernel") == "accelerate_sgemm_parallel" and o.get("threads") == 1
+        and (o.get("eff_cpu_threads") or 0) > 1.5
+        for o in cpu_jsonl
+    )
+
+
 def generate_roofline_plot(
     cpu_rows: list[dict[str, str]],
     gpu_rows: list[dict[str, str]],
     out_png: Path,
     tag: str,
+    blas_leaked: bool = False,
 ) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "cpu_bw_gbps": None,
         "gpu_bw_gbps": None,
         "cpu_neon_peak_gflops": None,
+        "cpu_neon_fixed_gflops": None,
         "cpu_accel_peak_gflops": None,
         "cpu_accel_par_peak_gflops": None,
         "gpu_mps_fp32_peak_gflops": None,
@@ -231,11 +259,14 @@ def generate_roofline_plot(
         vals = [float(r["gflops_median"]) for r in rows if r.get("kernel") == kernel and to_float(r.get("gflops_median"))]
         return max(vals) if vals else None
 
-    summary["cpu_neon_peak_gflops"] = max_gf(cpu_rows, "neon_fp32_fma_peak")
+    summary["cpu_neon_fixed_gflops"] = max_gf(cpu_rows, "neon_fp32_fma_peak")
+    summary["cpu_neon_peak_gflops"] = max_gf(cpu_rows, "neon_fp32_fma_peak_dyn")
     summary["cpu_accel_peak_gflops"] = (
         max_gf(cpu_rows, "accelerate_sgemm_mt") or max_gf(cpu_rows, "accelerate_sgemm")
     )
-    summary["cpu_accel_par_peak_gflops"] = max_gf(cpu_rows, "accelerate_sgemm_parallel")
+    summary["cpu_accel_par_peak_gflops"] = (
+        None if blas_leaked else max_gf(cpu_rows, "accelerate_sgemm_parallel")
+    )
     summary["gpu_mps_fp32_peak_gflops"] = max_gf(gpu_rows, "mps_sgemm")
     summary["gpu_mps_fp16_peak_gflops"] = max_gf(gpu_rows, "mps_hgemm")
     summary["gpu_fp32_fma_peak_gflops"] = max_gf(gpu_rows, "gpu_fp32_fma_peak")
@@ -244,10 +275,12 @@ def generate_roofline_plot(
     fig, ax = plt.subplots(figsize=(9.6, 6.0), dpi=150)
     ai_grid = np.logspace(-2, 3.3, 400)
 
-    if summary["cpu_bw_gbps"] and summary["cpu_neon_peak_gflops"]:
-        bw, pk = summary["cpu_bw_gbps"], summary["cpu_neon_peak_gflops"]
+    neon_roof = summary["cpu_neon_peak_gflops"] or summary["cpu_neon_fixed_gflops"]
+    if summary["cpu_bw_gbps"] and neon_roof:
+        bw, pk = summary["cpu_bw_gbps"], neon_roof
+        neon_kind = "roof" if summary["cpu_neon_peak_gflops"] else "fixed-work, lower bound"
         ax.loglog(ai_grid, np.minimum(pk, bw * ai_grid), "--", color="#1f77b4", linewidth=1.6,
-                  label=f"CPU NEON roof ({bw:.1f} GB/s, {pk:.1f} GFLOP/s)")
+                  label=f"CPU NEON {neon_kind} ({bw:.1f} GB/s, {pk:.1f} GFLOP/s)")
 
     if summary["gpu_bw_gbps"] and summary["gpu_mps_fp32_peak_gflops"]:
         bw, pk = summary["gpu_bw_gbps"], summary["gpu_mps_fp32_peak_gflops"]
@@ -319,6 +352,7 @@ def build_summary_md(
     roof_summary: dict[str, Any],
     roof_png_name: str,
     cache_png_name: str | None,
+    blas_leaked: bool = False,
 ) -> str:
     lines: list[str] = []
     lines.append(f"# `m6-arch-bench` 분석 요약 (`{tag}`)")
@@ -530,7 +564,7 @@ def build_summary_md(
     lines.append("")
     lines.append(f"- Roofline 플롯: `{roof_png_name}`")
     lines.append(f"- CPU STREAM 최대: `{fmt_metric('cpu_bw_gbps', 'GB/s')}` / Metal GPU STREAM 최대: `{fmt_metric('gpu_bw_gbps', 'GB/s')}`")
-    lines.append(f"- CPU NEON FP32 피크: `{fmt_metric('cpu_neon_peak_gflops', 'GFLOP/s')}`")
+    lines.append(f"- CPU NEON FP32 피크 (동적 분배, 24-스트림): `{fmt_metric('cpu_neon_peak_gflops', 'GFLOP/s')}` / 고정 작업량 (12-스트림, 가장 느린 코어에 묶인 하한): `{fmt_metric('cpu_neon_fixed_gflops', 'GFLOP/s')}`")
     lines.append(f"- CPU Accelerate MT SGEMM 최대: `{fmt_metric('cpu_accel_peak_gflops', 'GFLOP/s')}` / Parallel SGEMM 최대: `{fmt_metric('cpu_accel_par_peak_gflops', 'GFLOP/s')}`")
     lines.append(f"- Metal GPU `gpu_fp32_fma_peak`: `{fmt_metric('gpu_fp32_fma_peak_gflops', 'GFLOP/s')}` / `gpu_fp16_fma_peak`: `{fmt_metric('gpu_fp16_fma_peak_gflops', 'GFLOP/s')}`")
     lines.append(f"- Metal GPU `mps_sgemm` (FP32) 최대: `{fmt_metric('gpu_mps_fp32_peak_gflops', 'GFLOP/s')}` / `mps_hgemm` (FP16) 최대: `{fmt_metric('gpu_mps_fp16_peak_gflops', 'GFLOP/s')}`")
@@ -540,10 +574,16 @@ def build_summary_md(
     acc_objs = [o for o in cpu_jsonl if o.get("kernel", "").startswith("accelerate_sgemm_")]
     if acc_objs:
         lines.append("### 6.1 Accelerate (`cblas_sgemm`) 스레딩·계층·병렬 스케일링")
+        if blas_leaked:
+            lines.append("")
+            lines.append("> **무효 행 주의**: 이 실행은 `BLASSetThreading`을 메인 스레드에만 적용해 `accelerate_sgemm_st`/`accelerate_sgemm_parallel`이 실제로는 멀티스레드로 동작했다. `_st`의 원본 `eff_cpu_threads=1.0`은 측정값이 아닌 상수라 `N/A`로 표기한다. 유효한 값은 `roofline_cpu_audit_r1~r3`를 사용한다.")
+            lines.append("")
         lines.append("| Kernel | Profile/QoS | Threads | N | Time Med (ms) | GFLOP/s Med | GFLOP/s IQR | eff_cpu_threads |")
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
         for o in acc_objs:
             eff = f"{o['eff_cpu_threads']:.2f}" if o.get("eff_cpu_threads") is not None else "N/A"
+            if blas_leaked and o["kernel"] == "accelerate_sgemm_st":
+                eff = "N/A"
             lines.append(
                 f"| `{o['kernel']}` | `{o['qos']}` | `{o['threads']}` | `{o['problem_size']}` | "
                 f"`{o['time_median_ms']:.3f}` | `{o['gflops_median']:.1f}` | `{o['gflops_iqr']:.1f}` | `{eff}` |"
@@ -594,15 +634,16 @@ def main() -> int:
         or load_json(res_dir / f"coexec_{args.tag}_meta.json")
     )
 
+    blas_leaked = parallel_blas_leaked(cpu_jsonl)
     out_png = out_dir / f"roofline_{args.tag}.png"
-    roof_summary = generate_roofline_plot(cpu_rows, gpu_rows, out_png, args.tag)
+    roof_summary = generate_roofline_plot(cpu_rows, gpu_rows, out_png, args.tag, blas_leaked)
 
     cache_png = out_dir / f"cache_tiers_{args.tag}.png"
     has_cache_png = generate_cache_tiers_plot(tier_rows, cache_png, args.tag)
 
     md_text = build_summary_md(
         args.tag, tier_rows, cpu_rows, cpu_jsonl, gpu_rows, coexec_rows,
-        meta, roof_summary, out_png.name, cache_png.name if has_cache_png else None
+        meta, roof_summary, out_png.name, cache_png.name if has_cache_png else None, blas_leaked
     )
     out_md = out_dir / f"summary_{args.tag}.md"
     out_md.write_text(md_text, encoding="utf-8")

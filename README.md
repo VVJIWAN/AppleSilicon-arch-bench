@@ -26,7 +26,8 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 ### 1. 통일 메모리 Roofline (CPU NEON · Accelerate · Metal GPU)
 - **DRAM 대역폭 수렴 (128 MB/배열)**: CPU STREAM 최대 **`142.81 GB/s`** (`stream_scale`, 2T) vs Metal GPU STREAM 최대 **`148.88 GB/s`** (`gpu_stream_triad`, `GPU_TS`).
 - **연산 피크**:
-  - CPU NEON FP32 FMA (12T): **`611.93 GFLOP/s`**
+  - CPU NEON FP32 FMA 피크 (12T, 24-스트림·동적 작업 분배): **`986.0 GFLOP/s`** (`audit_r1~r3` 중앙값, CV `0.85%`; 1T `127.3`)
+    - 기존 `neon_fp32_fma_peak`의 `611.93 GFLOP/s`(v2)는 피크가 아니다. 스레드마다 같은 양을 주고 가장 느린 E 코어를 기다리며, 12-스트림이라 1T도 파이프를 다 채우지 못한다. 아래 재현성·전력 표의 NEON 값은 이 고정 작업량 커널 기준이다.
   - CPU Accelerate `cblas_sgemm` (`MT`, `N=1024`): **`2183.60 GFLOP/s`**
   - Metal GPU 커스텀 MSL `gpu_fp32_fma_peak`: **`3791.60 GFLOP/s`** (`full_ext` `4279.79`)
   - Metal GPU `MPSMatrixMultiplication` FP32 (`N=2048`): **`4872.97 GFLOP/s`**
@@ -47,25 +48,38 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 
 - **참고**: 비율(`39%/61%` 등)은 `cpu_med / (cpu_med + gpu_med)` 기준이며, `Combined BW` 열은 `median(c_i + g_i)` 값이므로 두 수치 사이에 소폭 차이(`-1.68 ~ +0.72 GB/s`)가 있음. `1 MB` 청크 종료 시점에만 측정 플래그를 검사하므로 최악 경계 오차는 약 `1~2%`.
 
-### 3. Accelerate (`cblas_sgemm`) 공유 행렬 유닛 직렬화 (`accel_fix`, 스레드 로컬 버그 수정 후)
-- 독립 감사에서 `BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`가 macOS `vecLib`의 **스레드 로컬 설정**임이 확인되어, 워커 스레드 내부에서 직접 호출하도록 수정한 뒤 재측정([roofline_cpu_accel_fix.csv](m6-arch-bench/results/roofline_cpu_accel_fix.csv), [roofline_cpu_accel_fix.jsonl](m6-arch-bench/results/roofline_cpu_accel_fix.jsonl)).
-- `MULTI_THREADED`의 `eff_cpu_threads` (`getrusage`)는 `N=1024~4096`에서 **`1.96~1.99`**로 제한됨 (`1984.6~2229.2 GFLOP/s`).
-- 워커 내부 `SINGLE_THREADED` 적용 후 **`T=1→12` (`eff_cpu_threads = 1.00, 2.00, 2.99, 3.99, 5.98, 7.77, 10.67`, 오버스브스크립션 없음)** 동시 독립 `cblas_sgemm`(`N=1024`) 실행에서도 합산 처리량이 **`1943.1 (1T) → 1998.8 (2T) → 1738.6 (3T) → 1286.9 (4T) → 965.2 (6T) → 1289.8 (8T) → 1327.6 GFLOP/s (12T)`**로 포화·감소해 공유 매트릭스 가속 자원 직렬화 양상을 보임 *(내부 정확한 명령어/코프로세서 백엔드는 하드웨어 카운터 부재로 미검증)*.
-- *(주: `v2`/`v3` 기존 파일의 `accelerate_sgemm_parallel` 행은 메인 스레드에만 `SINGLE_THREADED`를 설정한 구버전 결과로 오버스브스크립션이 혼입되어 있으므로 `accel_fix` 수치를 기준으로 해석.)*
+### 3. Accelerate (`cblas_sgemm`) 동시 실행: 포화와 작업셋 효과 (`audit_r1~r3`, `N=3` 중앙값)
+- `BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`는 macOS `vecLib`의 **스레드 로컬 설정**이므로 워커 스레드 안에서 호출한다. 원본: `m6-arch-bench/results/roofline_cpu_audit_r{1,2,3}.{csv,jsonl}`.
+
+| `N` (작업셋/스레드) | 1T | 2T | 3T | 4T | 6T | 8T | 12T |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `256` (0.75 MB) | `1726` | `1904` | `1836` | `1887` | `1881` | `2187` | `2158` |
+| `512` (3 MB) | `1746` | `1981` | `1933` | `1971` | `1945` | `2225` | `2171` |
+| `1024` (12 MB) | `1946` | `1991` | `1124` | `838` | `648` | `969` | `930` |
+
+(단위 GFLOP/s, 합산 처리량)
+
+- **포화**: 모든 `N`에서 스레드를 늘려도 1T의 `1.3배`를 넘지 못한다. 코어별 독립 유닛이 아닌 공유 행렬 유닛이라는 가설과 부합한다 *(정확한 백엔드는 하드웨어 카운터 부재로 미검증)*.
+- **감소**: `3T` 이상의 급락은 `N=1024`에서만 나타나므로 행렬 유닛 직렬화로 설명할 수 없다. 스레드당 12 MB 작업셋의 캐시/메모리 압박이 유력하나 직접 원인은 미규명이다.
+- `MULTI_THREADED`의 `eff_cpu_threads` (`getrusage`)는 `N=1024~4096`에서 `1.94~1.99`다.
+- `N=1024` 다중 스레드의 절대값은 실행 조건에 민감하다. 단독 스위트로 1회 실행한 `accel_fix`에서는 `3T 1739`, `6T 965`, `12T 1328`이었다(감소 경향은 동일).
+- *(무효 데이터: `full_ext`/`v2`/`v3`/`pm_v3`의 `accelerate_sgemm_parallel`과 `accelerate_sgemm_st` 행은 메인 스레드에만 설정을 적용해 실제로는 멀티스레드로 동작했다. `_st` 행의 `eff_cpu_threads=1.0`은 측정값이 아닌 상수였고, `accel_fix`의 `_st` 행 중 점유 스피너가 있는 행은 스피너의 CPU 시간이 섞였다. 원본 CSV/JSONL은 보존하고, 요약과 Roofline 그림에서는 무효로 표시하거나 제외했다.)*
 
 ### 4. 비단조 L1D/L2 계층 지문 & QoS 격리 (`cpu_tiers_bench` `v2`)
 - **무할당 6-스레드 동시 배리어 (`parallel_tier_fingerprint`)**:
-  - `par6_ui_t0,t2,t3,t5` (4/6): **`64 KB` L1D 초과 급등** (`80 KB` `2.42~4.19 ns`, `Performance` 후보).
+  - `par6_ui` (6개): 곡선이 급등 후 다시 내려가는 비단조 형태가 많아 **계층을 판정할 수 없다** (v2에서 5개 `Ambiguous`, `t1`은 `Efficiency`로 오판정). 측정 중 S↔P 이동과 부합한다.
   - `par6_bg_t1..t5` (5/6): **`10.4~10.5 GFLOP/s`**, **`96 KB` L1D 초과 급등** (`96 KB` `5.58~5.65` → `112 KB` `14.83~15.68 ns`, `Efficiency` 후보).
   - `par6_bg_t0` (1/6): **`112.1 GFLOP/s`**, **`128 KB` L1D 초과 급등** (`160 KB` `2.41 ns`, `20 MB` L2 급등 — 유휴 여유 시 1개 스레드 기회적 배치).
 - **간섭 원인 분해 (`USER_INTERACTIVE` 1T 전경)**:
-  - `bg_e6_stream` (`BACKGROUND` 6T 스트리밍): `32KB~4MB` 변화 `-0.6% ~ +1.4%`, `16MB` `+10.7%`.
+  - `bg_e6_stream` (`BACKGROUND` 6T 스트리밍): `32KB~4MB` 변화 `-0.6% ~ +1.4%`, `16MB` `+10.7%`, **`32MB` `31.57 → 63.54 ns (+101.3%)`**. 즉 QoS 격리는 L2에 들어가는 작업셋까지만 유효하고, DRAM 영역은 보호되지 않는다 (`32MB` 반복: `full_ext` `+156%`, `v3` `+189% / +128% / +102%`, `pm_v3` `+3%`로 편차가 큼).
   - `bg_p4_stream` (`USER_INITIATED` 4T 스트리밍): `80KB` `+71.2%`, `16MB` **`7.43 → 166.14 ns (+2135.7%)`**, `32MB` `31.57 → 165.88 ns (+425.5%)`.
 
 ## 5. 독립 반복 재현성 (`N=3`, `v3_r1~r3`) & 180초 열/전력 예산 공유 (`v3`)
 
 - 상세 분석: [reproducibility_and_thermal_v3.md](m6-arch-bench/results/reproducibility_and_thermal_v3.md) / [reproducibility_v3.csv](m6-arch-bench/results/reproducibility_v3.csv)
-- 메타데이터: `git_commit=ee503a0` (`git_dirty=true`), `AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
+- 메타데이터: `git_commit=ee503a0`, `AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
+
+- **절차 위반 고지**: [PLAN.md](m6-arch-bench/PLAN.md) 7.1은 클린 커밋 실행을 요구하지만 `v3_r1~r3`와 `thermal_v3`는 `git_dirty=true`에서 실행됐다. 따라서 실행 바이너리의 소스를 커밋만으로 특정할 수 없다. `audit_r1~r3`도 `git_dirty=true`다.
 
 ### 핵심 지표 재현성 (중앙값·변동계수 CV%)
 | Metric | Mean | Std | CV (%) |
@@ -77,9 +91,9 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `accelerate_sgemm_mt (N=2048)` | `2221.4 GF/s` | `8.3` | **`0.37%`** |
 | `coexec: solo GPU triad (256MB)` | `145.54 GB/s` | `0.57` | **`0.39%`** |
 | `sweep BG T=12` | `156.8 GF/s` | `0.7` | **`0.42%`** |
-| `accelerate_sgemm_par (T=12)` *(구버전)* | `1424.6 GF/s` | `10.2` | **`0.72%`** |
+| `accelerate_sgemm_par (T=12)` *(무효, 3절 참고)* | `1424.6 GF/s` | `10.2` | **`0.72%`** |
 | `mps_hgemm FP16 (N=2048)` | `20309.0 GF/s` | `161.6` | **`0.80%`** |
-| `neon_fp32_fma_peak (12T)` | `611.6 GF/s` | `5.0` | **`0.82%`** |
+| `neon_fp32_fma_peak (12T, 고정 작업량)` | `611.6 GF/s` | `5.0` | **`0.82%`** |
 | `chase_160KB (UI 1T)` | `2.443 ns` | `0.023` | **`0.94%`** |
 | `coexec: UI 6T + GPU combined` | `147.85 GB/s` | `1.49` | **`1.01%`** |
 | `gpu_stream_triad (128MB)` | `148.07 GB/s` | `2.12` | **`1.43%`** |
@@ -97,7 +111,7 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `soc_combined_cpu12t_gpu` (60s) | Metal GPU | `4409.3` | `3552.6` | **`80.6%`** | **`75.9%`** |
 
 - 단독 60초 부하에서는 CPU(`98.5%`)·GPU(`101.0%`) 모두 사실상 스로틀링이 없음.
-- 그러나 **메모리 접근이 없는 12T CPU 레지스터 FMA**와 GPU `N=2048` FP32 GEMM을 동시에 60초 가동하면, **`sec 9`~`sec 31` 구간에서 CPU가 `517.3~559.7 GF/s`로 일시 저하된 뒤 `sec 51~59`에 `~602 GF/s` (`87.3%`)로 회복하는 동안 GPU는 `3552.6 GF/s` (`75.9%`)로 낮아지는 동적 SoC 패키지 열/전력 예산 재분배**가 관측됨 *(단, `thermal_v3` 구간의 직접 `powermetrics` 로그는 미수집)*.
+- 그러나 **메모리 접근이 없는 12T CPU 레지스터 FMA**와 GPU `N=2048` FP32 GEMM을 동시에 60초 가동하면, **`sec 9`~`sec 31` 구간에서 CPU가 `517.3~559.7 GF/s`로 일시 저하된 뒤 `sec 51~59`에 `~602 GF/s` (`87.3%`)로 회복하는 동안 GPU는 `3552.6 GF/s` (`75.9%`)로 낮아지는 변화**가 관측됨. SoC 열/전력 예산 공유와 부합하지만 **원인은 미규명**이다 *(단일 실행, 고정 페이즈 순서, `thermal_v3` 구간 전력·클럭 미수집)*.
 
 ## 6. `sudo powermetrics` 하드웨어 Ground-Truth 교차 검증 (`pm_v3`, `Mac18,5`)
 
@@ -111,13 +125,15 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `PS-Cluster` | `6..11` (6C) | `1440–4788` | `4424.6 / 4787.9` | `97.9% / 100.0%` | *(CPU 합산)* |
 | `Metal GPU` | `GPU` | `502–1735` | `1493.6 / 1735.0` | `12.4% / 100.0%` | `0.89 / 19.50 W` |
 | `CPU Total` | `0..11` (12C) | `972–4788` | `N/A` | `N/A` | `9.49 / 23.25 W` |
-| **`Combined Package`** | `SoC` | `N/A` | `N/A` | `N/A` | **`10.38 / 26.04 W`** |
+| **`Combined (CPU+GPU+ANE)`** | `합산` | `N/A` | `N/A` | `N/A` | **`10.38 / 26.04 W`** |
 
+- `combined_power`는 CPU+GPU+ANE 도메인의 합이며(174개 표본 모두 `0.09 mW` 이내 일치), DRAM 등을 포함한 패키지 전력이 아니다.
 - **비특권 추론과의 대조 검증**:
   - 다른 PS 코어 활성 `<20%`인 순수 1C 표본 **30건** 전수가 **`cpu 6` (22건), `cpu 7` (8건)**에 집중됨 (전체 E 유휴 1C 필터 35건: `cpu 6` 25건, `cpu 7` 10건, `cpu 8..11`: 0건; 2C 쌍 `(6,7)` 단독 10건; 순수 1C 평균 **`3.23 W` @ `4762.9 MHz`**).
-  - `par6_bg` 구간(`t=56..60s`)에서 **`Super (cpu 6-7)` 1코어 + `Efficiency (cpu 0-5)` 5코어** 활성으로 기록되어, 비특권 L1D 지문 추론(`par6_bg_t0` 128KB Super + `t1..t5` 96KB Efficiency)과 코어 단위까지 일치함.
-  - **물리 클러스터 및 관측 패키지 전력**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. 피크 도메인 합(`CPU 23.25 W + GPU 19.50 W = 42.74 W`) 대비 본 `pm_v3` 수집 구간의 `combined_power` 최댓값은 **`26.04 W`**(`coexec_pm_v3` `Exp 2C` 시점의 관측 하한; 하드웨어 절대 상한 자체는 `thermal_v3` `powermetrics` 미수집으로 미검증).
-  - **피크 전력(상한) 기준 보수적 하한 참고치(`pm_v3`)**: CPU NEON 12T `~26.7 GF/s/W`, GPU MPS FP32 `~250.1 GF/s/W`, GPU MPS FP16 **`~1049.4 GF/s/W`**.
+  - `par6_bg` 구간(`t=56..60s`)에서 PS 활성은 `cpu 6-7` 합계 약 1코어, E 활성은 `cpu 0-5` 합계 약 5코어로, 같은 `pm_v3` 실행의 L1D 지문(`t0` Super, `t1..t5` Efficiency)과 **계층별 스레드 수가 일치**한다. 스레드가 `cpu 6↔7`과 E 코어 사이를 옮겨 다녀 코어 단위 대응은 확인할 수 없다.
+  - **판정기의 한계**: 초기 판정기는 `pm_v3`의 E 스레드 5개를 모두 `Performance`로 오판정했다. 기준선을 `≤64KB` 최댓값으로 바꾸고 비단조 곡선을 `Ambiguous`로 분리한 뒤 `v2`/`v3`/`pm_v3`의 `par6_bg` E 스레드 25개가 모두 맞지만, 이는 같은 데이터를 보고 고친 사후 수정이다. `par6_ui`에서는 PS 코어에서 돈 스레드 30개 중 6개가 여전히 `Efficiency`로 나온다.
+  - **물리 클러스터 및 관측 합산 전력**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. 피크 도메인 합(`CPU 23.25 W + GPU 19.50 W = 42.74 W`) 대비 본 `pm_v3` 수집 구간의 `combined_power` 최댓값은 **`26.04 W`**(`coexec_pm_v3` `Exp 2C` 시점의 관측 하한; 하드웨어 절대 상한 자체는 `thermal_v3` `powermetrics` 미수집으로 미검증).
+  - **전력 효율(GF/s/W)은 산출하지 않는다**: 관측 피크는 500 ms 평균의 최댓값이라 더 짧은 커널의 전력 상한이 아니다. `pm_v3`의 총 실행 시간은 NEON 12T `743 ms`, MPS FP32 `70 ms`, FP16 `17 ms`(`N=2048`)로, 완전한 500 ms 창이 보장되는 `1000 ms`에 못 미친다.
 
 ## 빌드 및 재현 방법
 
@@ -141,5 +157,5 @@ python3 analysis/analyze_results.py --results-dir results --tag clean --out-dir 
 
 ## 알려진 한계 및 미검증 항목
 - 기본 비특권 CSV/JSONL 행의 `freq_mhz` / `power_mw`는 `N/A`(`null`)로 유지되며, 하드웨어 실측치는 별도 `sudo powermetrics` 동시 수집 리포트([powermetrics_validation_pm_v3.md](m6-arch-bench/results/powermetrics_validation_pm_v3.md))로 분리 검증함.
-- `powermetrics` 500 ms 샘플링 주기 특성상 1~3 ms 단발 커널의 단독 평균 전력은 분리되지 않으므로 `GF/s/W` 수치는 피크 도메인 전력 기준 보수적 참고치로 표기함.
+- `powermetrics` 500 ms 샘플링 주기 특성상 1~3 ms 단발 커널의 단독 평균 전력은 분리되지 않으므로 `GF/s/W`는 `N/A`로 둠.
 - `v2`/`v3`/`pm_v3` 실행은 GUI 상주 프로세스 상태에서 수행되었으며(`v3`/`pm_v3`는 `git_commit=ee503a0`, `git_dirty=true`), `par6_ui` 6T 동시 실행 시 `8 MB` 급등(`~84 ns`)은 6T 합산 `48 MB` 공유 L2 압박과 DTLB 경합이 혼재된 결과임.

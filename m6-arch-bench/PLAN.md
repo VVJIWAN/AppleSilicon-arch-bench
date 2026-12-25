@@ -47,10 +47,12 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 ### 3-신호 교차 추론 규칙 (`analysis/analyze_results.py`)
 1. **캐시 경계 지문 (`cache_pointer_chase`, 16 KB ~ 32 MB)**:
    - 128 B 캐시라인 단위 슬롯에 결정적 시드의 **Sattolo 단일 순환 랜덤 순열**을 적용해 공간 프리페처를 억제한다.
-   - 기준선(`16 KB`, `32 KB` 중앙값) 대비 `ns_per_hop`이 `1.45x` 이상 처음 뛰어오르는 작업셋 크기를 L1D 초과 경계로 판정(L2 급등은 `4 MB` 기준선 대비 `>= 12 MB`에서 `1.35x` 이상):
-     - `48~80 KB` 부근 급등(≤64 KB 수용) → `Performance` 후보
-     - `96~128 KB` 부근 급등(≤96 KB 수용) + `>8 MB` L2 급등 → `Efficiency` 후보
-     - `>128 KB` 급등 + `>20 MB` L2 급등 → `Super` 후보
+   - 기준선은 모든 계층의 L1D에 들어가는 `≤64 KB` 구간의 최댓값이다. 기준선 대비 `ns_per_hop`이 `1.45x` 이상 처음 뛰는 작업셋으로 **L1D 경계만** 판정한다:
+     - `80 KB` 급등 → `Performance` 후보
+     - `96~112 KB` 급등 → `Efficiency` 후보
+     - `128~192 KB` 급등 → `Super` 후보
+     - 급등 후 `256 KB` 이내에서 임계값 아래로 다시 내려가면 `Ambiguous` (계층 간 이동)
+   - L2 급등(`4 MB` 대비 `>= 12 MB`에서 `1.35x` 이상)은 참고로만 표기하고 판정에 쓰지 않는다. `4 MB` 기준선으로는 8 MB L2 경계를 분리할 수 없다.
    - 참고: 단일 스레드 측정 중 OS가 스레드를 클러스터 간 마이그레이션하면 중간 형태/높은 IQR이 나타날 수 있으므로 IQR을 반드시 병기한다.
 2. **단일 스레드 연산 비율 (`single_dep_latency`, `single_indep_throughput`)**:
    - `USER_INTERACTIVE` 기준 `1.00x` 정규화.
@@ -81,7 +83,7 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 
 1. **CPU (`roofline/roofline_cpu_bench.c`, `-O2 -DACCELERATE_NEW_LAPACK -framework Accelerate`)**:
    - STREAM-style 대역폭(`copy`, `scale`, `add`, `triad`) × `threads ∈ {1, 2, 6, 12}` (`smoke`: 32 MB/배열, Triad 총 96 MB > L2 합; `full`: 128 MB/배열, Triad 총 384 MB).
-   - NEON `vfmaq_f32` 레지스터 상주 FP32 피크 커널 × `threads ∈ {1, 2, 6, 12}`.
+   - NEON `vfmaq_f32` 레지스터 상주 FP32 커널 × `threads ∈ {1, 2, 6, 12}`: `neon_fp32_fma_peak_dyn`(24-스트림, 동적 작업 분배)이 피크이고, `neon_fp32_fma_peak`(12-스트림, 스레드당 고정 작업량)은 가장 느린 코어에 묶인 하한이다.
    - Accelerate `cblas_sgemm` (`smoke`: `N ∈ {256, 512, 1024}`; `full`: `N ∈ {256, 512, 1024, 2048, 4096}`). 필요 시 `--veclib-threads <k>`로 `VECLIB_MAXIMUM_THREADS`를 첫 BLAS 호출 이전에 설정 가능.
 2. **Metal GPU (`roofline/roofline_gpu_bench.m`, `-O2 -fobjc-arc -framework Metal -framework MetalPerformanceShaders`)**:
    - `MTLResourceStorageModeShared` 버퍼에서 런타임 컴파일 MSL(`float4`) `gpu_stream_copy`, `gpu_stream_triad` 대역폭 측정.
@@ -93,7 +95,7 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 ## 4. 재현성·측정 위생(Hygiene) 프로토콜
 
 - **타이머**: `mach_absolute_time()` + `mach_timebase_info()` (128-bit 정수 연산으로 오버플로 방지).
-- **통계**: `--smoke`(워밍업 2회, 측정 5회), `--full`(워밍업 5회, 측정 15회). 평균 대신 **중앙값(`median`)**과 **사분위범위(`iqr = Q3 - Q1`)**, `min`, `max`를 기록.
+- **통계**: `--smoke`(워밍업 2회, 측정 5회), `--full`(워밍업 5회, 측정 15회). 예외: `coexec_bench`는 `smoke` 1/3회·`full` 3/9회, Exp 1H `parallel_tier_fingerprint`는 `smoke` 1/3회·`full` 2/7회. 평균 대신 **중앙값(`median`)**과 **사분위범위(`iqr = Q3 - Q1`)**, `min`, `max`를 기록.
 - **DCE 방지**: `volatile` 전역 싱크와 `__asm__ volatile("" : "+r"(v) :: "memory")` 배리어 병용.
 - **메타데이터 스냅샷**: 모든 실행에 `timestamp`(ISO-8601), `run_id`, `mode`, `git_commit`/`git_dirty`(비-git 디렉터리 시 `N/A`), `ac_power`, `low_power_mode`, `sysctl` 토폴로지 전체, `vm.swapusage` 시작·종료 스냅샷(`swap_used_start_mb`, `swap_used_end_mb`) 포함.
 - **결측치 원칙**: 미측정 항목(`freq_mhz`, `power_mw`, `perflevel2.sharesl2` 등)을 절대 `0`으로 채우지 않고 CSV/MD에는 `N/A`, JSON/JSONL에는 `null`로 기록.
@@ -128,17 +130,22 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 - 배경(`bg_none`, `bg_p4_compute`, `bg_p4_stream`, `bg_e6_stream`) 하에서 전경 1T 포인터 체이싱 작업셋 8종(`32KB, 64KB, 80KB, 112KB, 256KB, 4MB, 16MB, 32MB`) 측정.
 - `32KB`(전 계층 L1D 적중), `80KB`(P 코어 강등 시 미스, S 코어면 적중), `4MB`(L2 적중), `16MB`/`32MB`(L2/SLC/DRAM 경합) 변화 패턴 비교.
 
+### 6.2b Exp 1H `parallel_tier_fingerprint` (`cpu_tiers/cpu_tiers_bench.c`)
+- 6개 스레드가 사용자 공간 스핀 배리어로 동기화된 채 `indep_fp32_fma`와 작업셋 15종(`32KB~24MB`) 포인터 체이싱을 동시에 수행한다. 스레드마다 별도 24 MB 버퍼를 쓴다.
+- 그룹: `par6_ui` (`USER_INTERACTIVE`), `par6_bg` (`BACKGROUND`). 코어 고정은 없으므로 측정 중 계층 간 이동이 섞일 수 있다.
+
 ### 6.3 Exp 3A/3B Accelerate(AMX 추정) 스케일링 & GPU 순수 ALU/FP16 피크
 - **Exp 3A (`roofline/roofline_cpu_bench.c --suite accel_scale`)**:
   - `BLASSetThreading(BLAS_THREADING_MULTI_THREADED)` vs `SINGLE_THREADED` 비교 및 `getrusage(RUSAGE_SELF)` 기반 실효 CPU 스레드 수(`eff_cpu_threads = Δ(ru_utime+ru_stime)/Δwall`) 기록.
   - 점유 스피너 기반 단일 스레드 `cblas_sgemm` (`N=1024, 2048`) 계층별 측정 (`occ0_ui`, `occ2ui_init`, `occ2ui_bg`, `occ6ui_util`).
-  - `SINGLE_THREADED` 설정 후 `T ∈ {1, 2, 3, 4, 6, 8, 12}` 동시 독립 `cblas_sgemm`(`N=1024`) 실행으로 코어당 vs 클러스터당 AMX 확장성 판별.
+  - `SINGLE_THREADED` 설정 후 `T ∈ {1, 2, 3, 4, 6, 8, 12}` 동시 독립 `cblas_sgemm` 실행으로 확장성 측정. `N=1024`(12 MB/스레드)에 `N=256`, `512`를 대조군으로 두어 행렬 유닛 포화와 작업셋 효과를 분리한다. 설정은 스레드 로컬이므로 워커 안에서 호출한다.
+  - `_st` 행의 `eff_cpu_threads`는 스피너가 없으면 프로세스 CPU 시간, 있으면 호출 스레드 CPU 시간 기준이다(후자는 BLAS 보조 스레드를 볼 수 없음).
 - **Exp 3B (`roofline/roofline_gpu_bench.m`)**:
   - 런타임 MSL 커스텀 커널 `gpu_fp32_fma_peak`, `gpu_fp16_fma_peak` 추가(8x `float4`/`half4` 레지스터 상주 FMA).
   - `MPSDataTypeFloat16` `mps_hgemm` 추가(`N=512..4096`).
 
 ### 6.4 Exp 2A/2B/2C 통일 메모리 CPU ↔ GPU 동시 경합 (`roofline/coexec_bench.m`)
-- **Exp 2A `dual_stream_bw`**: 분리된 128MB×3 CPU 배열과 GPU `MTLResourceStorageModeShared` 버퍼를 동일 `[t0, t1]` 벽시계 창에서 동시 Triad 스트리밍(`cpu_bw + gpu_bw` 합산 상한 및 배분율 측정).
+- **Exp 2A `dual_stream_bw`**: 분리된 256MB×3 CPU 배열(`full`, 스레드별 비중첩 분할; `smoke` 32MB)과 GPU `MTLResourceStorageModeShared` 버퍼를 동일 `[t0, t1]` 벽시계 창에서 동시 Triad 스트리밍(`cpu_bw + gpu_bw` 합산 상한 및 배분율 측정).
 - **Exp 2B `gpu_bg_vs_cpu_fg`**: GPU 백그라운드(`none`, `gpu_stream_triad`, `mps_sgemm_fp32`) 연속 실행 중 전경 CPU `USER_INTERACTIVE` 연산 및 `4MB/16MB/32MB` 체이싱 지연시간 측정.
 - **Exp 2C `cpu_bg_vs_gpu_gemm`**: CPU 백그라운드(`none`, `UI 2T`, `UI 6T`, `BG 6T` 스트리밍) 중 GPU `mps_sgemm`(`N=2048, 4096`) 처리량 저하율 측정.
 
@@ -148,13 +155,14 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 
 ### 7.1 독립 반복 재현성 (`N=3` CV%)
 - 클린 소스 커밋(`git_status -uno`)에서 `--suite all` 전체 4개 바이너리를 독립 프로세스로 3회(`v3_r1`, `v3_r2`, `v3_r3`) 연속 실행한다.
+- **실제 이행**: `v3_r1~r3`는 `git_dirty=true`에서 실행되어 클린 커밋 조건을 지키지 못했다.
 - [analyze_reproducibility_and_thermal.py](analysis/analyze_reproducibility_and_thermal.py)로 28개 핵심 지표의 `mean`, `median`, `std`, `cv_pct`를 산출한다.
 
 ### 7.2 180초 3-페이즈 열 정상 상태 & SoC 전력 공유 (`roofline/thermal_sustained_bench.m`)
 1. `cpu_12t_neon_solo` (60초): CPU 12T 레지스터 상주 NEON FP32 FMA (DRAM 접근 0회).
 2. `gpu_mps_fp32_solo` (60초, 5초 쿨다운 후): GPU 더블버퍼 `MPSMatrixMultiplication` (`N=2048`, FP32).
 3. `soc_combined_cpu12t_gpu` (60초, 5초 쿨다운 후): CPU 12T 레지스터 FMA + GPU `N=2048` FP32 GEMM **동시** 연속 실행.
-   - CPU 스레드가 메모리를 건드리지 않으므로 Phase 3의 단독 대비 처리량 저하는 **메모리 경합이 아닌 SoC 패키지 열/전력 예산 공유** 효과를 분리 반영한다.
+   - CPU 스레드가 메모리를 건드리지 않으므로 Phase 3의 단독 대비 처리량 저하에서 CPU발 메모리 경합은 배제된다. 다만 열/전력 예산 공유로 단정하려면 페이즈 순서 교차, 반복, 동시 전력 로그가 필요하다.
 
 ### 7.3 선택적 하드웨어 카운터 검증 (`scripts/collect_powermetrics.sh`)
 - 비대화형 환경에서는 `sudo powermetrics`를 자동 실행하지 않고 `freq_mhz`/`power_mw`를 `N/A`(`null`)로 유지한다.

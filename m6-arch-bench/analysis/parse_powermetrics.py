@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any
 
 
+FULL_MODE_RUNS = 20  # --full: 5 warmup + 15 measured repetitions
+
+
 def parse_plist_stream(raw: bytes) -> list[dict[str, Any]]:
     chunks = [c.strip() for c in raw.split(b"\x00") if c.strip()]
     docs: list[dict[str, Any]] = []
@@ -414,7 +417,10 @@ def write_validation_md(
     t_pk_w = (summary["peak_combined_power_mw"] / 1000.0) if summary.get("peak_combined_power_mw") is not None else None
     lines.append(f"| `CPU Total` | {c_id_s} | {c_dvfm_s} | `N/A` | `N/A` | `{fmt_num(c_avg_w, '.2f')} / {fmt_num(c_pk_w, '.2f')} W` |")
     lines.append(f"| `ANE` | `ANE` | `N/A` | `N/A` | `N/A` | `{fmt_num(a_avg_w, '.3f')} / {fmt_num(a_pk_w, '.3f')} W` |")
-    lines.append(f"| **`Combined Package`** | `SoC` | `N/A` | `N/A` | `N/A` | **`{fmt_num(t_avg_w, '.2f')} / {fmt_num(t_pk_w, '.2f')} W`** |")
+    lines.append(f"| **`Combined (CPU+GPU+ANE)`** | `합산` | `N/A` | `N/A` | `N/A` | **`{fmt_num(t_avg_w, '.2f')} / {fmt_num(t_pk_w, '.2f')} W`** |")
+    lines.append("")
+
+    lines.append("> `combined_power`는 CPU+GPU+ANE 도메인의 합이며 DRAM 등을 포함한 패키지 전력이 아니다.")
     lines.append("")
 
     ps_ex = summary.get("ps_exclusive_activation")
@@ -447,28 +453,34 @@ def write_validation_md(
             f"`E-Cluster` (`cpu {ec_info.get('cpu_ids', 'N/A')}`, `{fmt_num(ec_info.get('dvfm_min_mhz'), '.0f')}–{fmt_num(ec_info.get('dvfm_max_mhz'), '.0f')} MHz`) | **신규 구조 확인** |"
         )
         lines.append(
-            "| 동시 CPU+GPU 실행 시 SoC 패키지 전력 재분배 가능성 | "
+            "| 동시 CPU+GPU 실행 시 도메인 간 전력 재분배 가능성 | "
             f"피크 도메인 합(`CPU {fmt_num(c_pk_w, '.2f')} W + GPU {fmt_num(g_pk_w, '.2f')} W = {fmt_num(sum_pk, '.2f')} W`) 대비 "
             f"본 수집 구간 `combined_power` 최댓값은 **`{fmt_num(t_pk_w, '.2f')} W`** (관측 하한; `thermal_v3` 구간의 직접 전력 로그는 미수집) | **부분 관측 (상한 단정 불가)** |"
         )
         lines.append("")
 
     if results_dir and tag:
-        neon_12t = load_csv_val(results_dir / f"roofline_cpu_{tag}.csv", "gflops_median", kernel="neon_fp32_fma_peak", threads="12")
-        mps_fp32 = load_csv_val(results_dir / f"roofline_gpu_{tag}.csv", "gflops_median", kernel="mps_sgemm", problem_size="2048")
-        mps_fp16 = load_csv_val(results_dir / f"roofline_gpu_{tag}.csv", "gflops_median", kernel="mps_hgemm", problem_size="2048")
-        lines.append("## 3. 동시 실행 처리량 대 피크 전력 효율 (피크 전력 상한 기준 보수적 하한 참고치)")
+        rcpu = results_dir / f"roofline_cpu_{tag}.csv"
+        rgpu = results_dir / f"roofline_gpu_{tag}.csv"
+        lines.append("## 3. 처리량과 전력 표본의 시간 해상도 (GF/s/W 산출 불가)")
         lines.append("")
-        lines.append("> 주: 500 ms 샘플링 주기 특성상 순간 커널(1~3 ms) 단독 평균 전력은 분리되지 않으므로, **측정된 도메인 피크 전력(상한)으로 나눈 보수적 하한 참고치**로 표기한다.")
+        lines.append("> 도메인 피크 전력은 500 ms 평균들의 최댓값이라, 더 짧게 실행된 커널의 전력 상한이 아니다. "
+                     "500 ms 창 하나가 커널 실행 안에 완전히 들어간다고 보장되려면 1000 ms 이상 연속 실행이 필요하므로, 그보다 짧은 커널의 GF/s/W는 `N/A`로 둔다.")
         lines.append("")
-        lines.append("| Workload | Throughput | Peak Domain Power | Ratio (GF/s/W, conservative floor) |")
-        lines.append("| --- | --- | --- | --- |")
-        if neon_12t and c_pk_w:
-            lines.append(f"| CPU NEON FP32 FMA (12T) | `{neon_12t:.1f} GF/s` | `{c_pk_w:.2f} W` (CPU peak) | `~{neon_12t/c_pk_w:.1f} GF/s/W` |")
-        if mps_fp32 and g_pk_w:
-            lines.append(f"| Metal GPU MPS FP32 (`N=2048`) | `{mps_fp32:.1f} GF/s` | `{g_pk_w:.2f} W` (GPU peak) | `~{mps_fp32/g_pk_w:.1f} GF/s/W` |")
-        if mps_fp16 and g_pk_w:
-            lines.append(f"| Metal GPU MPS FP16 (`N=2048`) | `{mps_fp16:.1f} GF/s` | `{g_pk_w:.2f} W` (GPU peak) | `~{mps_fp16/g_pk_w:.1f} GF/s/W` |")
+        lines.append("| Workload | Throughput | 총 실행 시간 (중앙값 x 20회) | 관측 도메인 피크 (500 ms 평균) | GF/s/W |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for label, path, conds, pk in [
+            ("CPU NEON FP32 FMA (12T, 고정 작업량)", rcpu, {"kernel": "neon_fp32_fma_peak", "threads": "12"}, c_pk_w),
+            ("Metal GPU MPS FP32 (`N=2048`)", rgpu, {"kernel": "mps_sgemm", "problem_size": "2048"}, g_pk_w),
+            ("Metal GPU MPS FP16 (`N=2048`)", rgpu, {"kernel": "mps_hgemm", "problem_size": "2048"}, g_pk_w),
+        ]:
+            gf = load_csv_val(path, "gflops_median", **conds)
+            ms = load_csv_val(path, "time_median_ms", **conds)
+            if gf is None or ms is None or not pk:
+                continue
+            total_ms = ms * FULL_MODE_RUNS
+            ratio = f"`>= {gf / pk:.1f}`" if total_ms >= 1000.0 else "`N/A`"
+            lines.append(f"| {label} | `{gf:.1f} GF/s` | `{total_ms:.0f} ms` | `{pk:.2f} W` | {ratio} |")
         lines.append("")
 
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
