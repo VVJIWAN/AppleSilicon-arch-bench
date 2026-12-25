@@ -47,5 +47,5 @@ $(THERMAL_BIN): roofline/thermal_sustained_bench.m $(COMMON_SRC) $(COMMON_HDR) |
 	$(CC) $(OBJCFLAGS) $(BUILD_DIR)/bench_common.o roofline/thermal_sustained_bench.m -o $@ $(LDFLAGS_METAL) -lpthread
 
 check_py:
-	python3 -m py_compile analysis/analyze_results.py analysis/parse_powermetrics.py
+	python3 -m py_compile analysis/analyze_results.py analysis/analyze_reproducibility_and_thermal.py analysis/parse_powermetrics.py
 	python3 analysis/parse_powermetrics.py --self-test

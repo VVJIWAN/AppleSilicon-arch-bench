@@ -57,6 +57,12 @@
       "6": 25,
       "7": 10
     },
+    "clean_single_core_counts_others_lt20pct": {
+      "6": 22,
+      "7": 8
+    },
+    "clean_single_core_avg_cpu_power_mw": 3228.1053333333334,
+    "clean_single_core_avg_ps_freq_mhz": 4762.872,
     "two_core_active_pairs_e_idle": {
       "6,7": 10
     },

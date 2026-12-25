@@ -319,26 +319,32 @@ typedef struct {
     double ms_samples[32];
     double bw_samples[32];
     double gf_samples[32];
+    double eff_samples[32];
 } par_gemm_ctx_t;
 
 static void *st_gemm_probe_fn(void *arg) {
     par_gemm_ctx_t *p = (par_gemm_ctx_t *)arg;
     bench_set_current_thread_qos(p->qos, NULL);
+    /* BLASSetThreading is thread-local on macOS vecLib! Must be called inside worker. */
+    BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
     int N = p->N;
     size_t count = (size_t)N * (size_t)N;
     double flops = 2.0 * (double)N * (double)N * (double)N;
     double bytes = 3.0 * (double)count * sizeof(float);
     for (int r = 0; r < p->warmup + p->reps; ++r) {
+        double cpu0 = rusage_cpu_sec();
         uint64_t t0 = bench_now_ns();
         cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
                     N, N, N, 1.0f, p->A, N, p->B, N, 0.0f, p->C, N);
         uint64_t t1 = bench_now_ns();
+        double cpu1 = rusage_cpu_sec();
         bench_do_not_optimize_f32(p->C[count / 2] + p->C[count - 1]);
         double dt_ns = (double)((t1 > t0) ? (t1 - t0) : 1);
         if (r >= p->warmup) {
             p->ms_samples[r - p->warmup] = dt_ns / 1e6;
             p->bw_samples[r - p->warmup] = bytes / dt_ns;
             p->gf_samples[r - p->warmup] = flops / dt_ns;
+            p->eff_samples[r - p->warmup] = (cpu1 - cpu0) / (dt_ns / 1e9);
         }
     }
     return NULL;
@@ -347,6 +353,8 @@ static void *st_gemm_probe_fn(void *arg) {
 static void *par_gemm_worker_fn(void *arg) {
     par_gemm_ctx_t *p = (par_gemm_ctx_t *)arg;
     bench_set_current_thread_qos(QOS_CLASS_USER_INTERACTIVE, NULL);
+    /* BLASSetThreading is thread-local on macOS vecLib! Must be called inside worker. */
+    BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
     int N = p->N;
     size_t count = (size_t)N * (size_t)N;
     atomic_fetch_add_explicit(p->ready, 1, memory_order_release);
@@ -466,12 +474,13 @@ static void run_accelerate_scaling(bool is_full, int warmup, int reps, int ncpu)
 
             double flops = 2.0 * (double)N * (double)N * (double)N;
             double bytes = 3.0 * (double)mat_bytes;
+            bench_stats_t eff_st = bench_compute_stats(ctx.eff_samples, (size_t)reps);
             push_roof_row_ex("cpu_accelerate", "accelerate_sgemm_st", st_profiles[pi].label, 1,
                              (size_t)N, bytes, flops,
                              bench_compute_stats(ctx.ms_samples, (size_t)reps),
                              bench_compute_stats(ctx.bw_samples, (size_t)reps),
                              bench_compute_stats(ctx.gf_samples, (size_t)reps),
-                             1.0);
+                             eff_st.median);
             free(A); free(B); free(C);
         }
 

@@ -17,7 +17,7 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 
 - 설계서 및 방법론: [m6-arch-bench/PLAN.md](m6-arch-bench/PLAN.md)
 - 상세 요약: [summary_v2.md](m6-arch-bench/results/summary_v2.md) (초기 `full` / `full_ext` 기록도 보존)
-- 메타데이터 출처: `v2` CSV/JSONL의 `git_commit=5289f69`, `ac_power=AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
+- 메타데이터 출처: `v2` CSV/JSONL의 `git_commit=5289f69`, `git_dirty=true`, `ac_power=AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
 
 ![Apple M6 Unified Memory Roofline (v2)](m6-arch-bench/results/roofline_v2.png)
 
@@ -45,9 +45,13 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `cpu_stream_triad` | `USER_INTERACTIVE` | `12` | `gpu_stream_triad` | `66.68` (48%) | `73.60` (52%) | **`138.61`** |
 | `cpu_stream_triad` | `BACKGROUND` | `6` | `gpu_stream_triad` | `20.45` (15%) | `115.85` (85%) | **`135.40`** |
 
-### 3. Accelerate (`cblas_sgemm`) 공유 행렬 유닛 직렬화
-- `BLASSetThreading(BLAS_THREADING_MULTI_THREADED)`의 `eff_cpu_threads` (`getrusage`)는 `N=1024~4096`에서 최대 **`1.95~1.99`**로 제한됨 (`2105~2184 GFLOP/s`).
-- `SINGLE_THREADED` 설정 후 `T=1→12`개 독립 `cblas_sgemm`(`N=1024`)을 동시 실행해도(`eff_cpu_threads=1.94→11.00`), 합산 처리량은 **`2150.6 → 2273.1 (2T) → 1618.6 (6T) → 1387.6 GFLOP/s (12T)`**로 포화·감소해 코어별 독립 벡터 유닛이 아닌 공유 매트릭스 가속 자원 경합 양상을 보임.
+- **참고**: 비율(`39%/61%` 등)은 `cpu_med / (cpu_med + gpu_med)` 기준이며, `Combined BW` 열은 `median(c_i + g_i)` 값이므로 두 수치 사이에 소폭 차이(`-1.68 ~ +0.72 GB/s`)가 있음. `1 MB` 청크 종료 시점에만 측정 플래그를 검사하므로 최악 경계 오차는 약 `1~2%`.
+
+### 3. Accelerate (`cblas_sgemm`) 공유 행렬 유닛 직렬화 (`accel_fix`, 스레드 로컬 버그 수정 후)
+- 독립 감사에서 `BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`가 macOS `vecLib`의 **스레드 로컬 설정**임이 확인되어, 워커 스레드 내부에서 직접 호출하도록 수정한 뒤 재측정([roofline_cpu_accel_fix.csv](m6-arch-bench/results/roofline_cpu_accel_fix.csv), [roofline_cpu_accel_fix.jsonl](m6-arch-bench/results/roofline_cpu_accel_fix.jsonl)).
+- `MULTI_THREADED`의 `eff_cpu_threads` (`getrusage`)는 `N=1024~4096`에서 **`1.96~1.99`**로 제한됨 (`1984.6~2229.2 GFLOP/s`).
+- 워커 내부 `SINGLE_THREADED` 적용 후 **`T=1→12` (`eff_cpu_threads = 1.00, 2.00, 2.99, 3.99, 5.98, 7.77, 10.67`, 오버스브스크립션 없음)** 동시 독립 `cblas_sgemm`(`N=1024`) 실행에서도 합산 처리량이 **`1943.1 (1T) → 1998.8 (2T) → 1738.6 (3T) → 1286.9 (4T) → 965.2 (6T) → 1289.8 (8T) → 1327.6 GFLOP/s (12T)`**로 포화·감소해 공유 매트릭스 가속 자원 직렬화 양상을 보임 *(내부 정확한 명령어/코프로세서 백엔드는 하드웨어 카운터 부재로 미검증)*.
+- *(주: `v2`/`v3` 기존 파일의 `accelerate_sgemm_parallel` 행은 메인 스레드에만 `SINGLE_THREADED`를 설정한 구버전 결과로 오버스브스크립션이 혼입되어 있으므로 `accel_fix` 수치를 기준으로 해석.)*
 
 ### 4. 비단조 L1D/L2 계층 지문 & QoS 격리 (`cpu_tiers_bench` `v2`)
 - **무할당 6-스레드 동시 배리어 (`parallel_tier_fingerprint`)**:
@@ -73,11 +77,11 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `accelerate_sgemm_mt (N=2048)` | `2221.4 GF/s` | `8.3` | **`0.37%`** |
 | `coexec: solo GPU triad (256MB)` | `145.54 GB/s` | `0.57` | **`0.39%`** |
 | `sweep BG T=12` | `156.8 GF/s` | `0.7` | **`0.42%`** |
+| `accelerate_sgemm_par (T=12)` *(구버전)* | `1424.6 GF/s` | `10.2` | **`0.72%`** |
 | `mps_hgemm FP16 (N=2048)` | `20309.0 GF/s` | `161.6` | **`0.80%`** |
 | `neon_fp32_fma_peak (12T)` | `611.6 GF/s` | `5.0` | **`0.82%`** |
 | `chase_160KB (UI 1T)` | `2.443 ns` | `0.023` | **`0.94%`** |
 | `coexec: UI 6T + GPU combined` | `147.85 GB/s` | `1.49` | **`1.01%`** |
-| `accelerate_sgemm_par (T=12)` | `1424.6 GF/s` | `10.2` | **`0.72%`** |
 | `gpu_stream_triad (128MB)` | `148.07 GB/s` | `2.12` | **`1.43%`** |
 | `mixed bg_p4_stream chase_16MB` | `156.33 ns` | `8.83` | **`5.65%`** |
 | `mixed bg_e6_stream chase_16MB` | `10.95 ns` | `4.80` | `43.88%` *(r3 16.49ns 스파이크)* |
@@ -93,7 +97,7 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `soc_combined_cpu12t_gpu` (60s) | Metal GPU | `4409.3` | `3552.6` | **`80.6%`** | **`75.9%`** |
 
 - 단독 60초 부하에서는 CPU(`98.5%`)·GPU(`101.0%`) 모두 사실상 스로틀링이 없음.
-- 그러나 **메모리 접근이 없는 12T CPU 레지스터 FMA**와 GPU `N=2048` FP32 GEMM을 동시에 60초 가동하면, **10~15초 부근부터 CPU가 `517~559 GF/s`로 일시 저하된 뒤 `602 GF/s` (`87.3%`)로 회복하는 동안 GPU는 `3553 GF/s` (`75.9%`)로 낮아지는 동적 SoC 패키지 열/전력 예산 재분배**가 관측됨.
+- 그러나 **메모리 접근이 없는 12T CPU 레지스터 FMA**와 GPU `N=2048` FP32 GEMM을 동시에 60초 가동하면, **`sec 9`~`sec 31` 구간에서 CPU가 `517.3~559.7 GF/s`로 일시 저하된 뒤 `sec 51~59`에 `~602 GF/s` (`87.3%`)로 회복하는 동안 GPU는 `3552.6 GF/s` (`75.9%`)로 낮아지는 동적 SoC 패키지 열/전력 예산 재분배**가 관측됨 *(단, `thermal_v3` 구간의 직접 `powermetrics` 로그는 미수집)*.
 
 ## 6. `sudo powermetrics` 하드웨어 Ground-Truth 교차 검증 (`pm_v3`, `Mac18,5`)
 
@@ -109,11 +113,11 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 | `CPU Total` | `0..11` (12C) | `972–4788` | `N/A` | `N/A` | `9.49 / 23.25 W` |
 | **`Combined Package`** | `SoC` | `N/A` | `N/A` | `N/A` | **`10.38 / 26.04 W`** |
 
-- **비특권 추론과의 1:1 일치 검증**:
-  - 단일 스레드 `USER_INTERACTIVE` / 유휴 `BACKGROUND` 전수(E 유휴 1C 샘플 **35/35건**)가 **`cpu 6` (25건), `cpu 7` (10건)**에 집중됨 (`cpu 8..11`: 0건, 2C 쌍도 `(6,7)` 단독 10건, 평균 `3.60 W` @ `~4.79 GHz`).
+- **비특권 추론과의 대조 검증**:
+  - 다른 PS 코어 활성 `<20%`인 순수 1C 표본 **30건** 전수가 **`cpu 6` (22건), `cpu 7` (8건)**에 집중됨 (전체 E 유휴 1C 필터 35건: `cpu 6` 25건, `cpu 7` 10건, `cpu 8..11`: 0건; 2C 쌍 `(6,7)` 단독 10건; 순수 1C 평균 **`3.23 W` @ `4762.9 MHz`**).
   - `par6_bg` 구간(`t=56..60s`)에서 **`Super (cpu 6-7)` 1코어 + `Efficiency (cpu 0-5)` 5코어** 활성으로 기록되어, 비특권 L1D 지문 추론(`par6_bg_t0` 128KB Super + `t1..t5` 96KB Efficiency)과 코어 단위까지 일치함.
-  - **물리 클러스터 및 패키지 상한**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. 피크 전력 합(`CPU 23.25 W + GPU 19.50 W = 42.75 W`) 대비 동시 최대 `combined_power`는 **`26.04 W`**로 하드웨어 패키지 전력 상한을 직접 확인함.
-  - **피크 전력 대비 효율(보수적 참고치, `pm_v3`)**: CPU NEON 12T `~26.7 GF/s/W`, GPU MPS FP32 `~250.1 GF/s/W`, GPU MPS FP16 **`~1049.4 GF/s/W`**.
+  - **물리 클러스터 및 관측 패키지 전력**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. 피크 도메인 합(`CPU 23.25 W + GPU 19.50 W = 42.74 W`) 대비 본 `pm_v3` 수집 구간의 `combined_power` 최댓값은 **`26.04 W`**(`coexec_pm_v3` `Exp 2C` 시점의 관측 하한; 하드웨어 절대 상한 자체는 `thermal_v3` `powermetrics` 미수집으로 미검증).
+  - **피크 전력(상한) 기준 보수적 하한 참고치(`pm_v3`)**: CPU NEON 12T `~26.7 GF/s/W`, GPU MPS FP32 `~250.1 GF/s/W`, GPU MPS FP16 **`~1049.4 GF/s/W`**.
 
 ## 빌드 및 재현 방법
 

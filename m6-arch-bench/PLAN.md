@@ -47,7 +47,7 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 ### 3-신호 교차 추론 규칙 (`analysis/analyze_results.py`)
 1. **캐시 경계 지문 (`cache_pointer_chase`, 16 KB ~ 32 MB)**:
    - 128 B 캐시라인 단위 슬롯에 결정적 시드의 **Sattolo 단일 순환 랜덤 순열**을 적용해 공간 프리페처를 억제한다.
-   - 기준선(`16 KB`, `32 KB` 중앙값) 대비 `ns_per_hop`이 `1.5x` 이상 처음 뛰어오르는 작업셋 크기를 L1D 초과 경계로 판정:
+   - 기준선(`16 KB`, `32 KB` 중앙값) 대비 `ns_per_hop`이 `1.45x` 이상 처음 뛰어오르는 작업셋 크기를 L1D 초과 경계로 판정(L2 급등은 `4 MB` 기준선 대비 `>= 12 MB`에서 `1.35x` 이상):
      - `48~80 KB` 부근 급등(≤64 KB 수용) → `Performance` 후보
      - `96~128 KB` 부근 급등(≤96 KB 수용) + `>8 MB` L2 급등 → `Efficiency` 후보
      - `>128 KB` 급등 + `>20 MB` L2 급등 → `Super` 후보
