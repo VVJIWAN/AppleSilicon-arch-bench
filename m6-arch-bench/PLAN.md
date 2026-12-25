@@ -155,7 +155,7 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 
 ### 7.1 독립 반복 재현성 (`N=3` CV%)
 - 클린 소스 커밋(`git_status -uno`)에서 `--suite all` 전체 4개 바이너리를 독립 프로세스로 3회(`v3_r1`, `v3_r2`, `v3_r3`) 연속 실행한다.
-- **실제 이행**: `v3_r1~r3`는 `git_dirty=true`에서 실행되어 클린 커밋 조건을 지키지 못했다. 이후 커밋 `8351f54`(`git_dirty=false`)에서 `v4_r1~r3`로 다시 측정했다. 7.2의 열 부하는 재측정하지 않았다.
+- **실제 이행**: `v3_r1~r3`는 `git_dirty=true`에서 실행되어 클린 커밋 조건을 지키지 못했다. 이후 커밋 `8351f54`(`git_dirty=false`)에서 `v4_r1~r3`로 다시 측정했다. 7.2의 열 부하는 9절의 교차 설계로 대체해 다시 측정했다.
 - [analyze_reproducibility_and_thermal.py](analysis/analyze_reproducibility_and_thermal.py)로 28개 핵심 지표의 `mean`, `median`, `std`, `cv_pct`를 산출한다.
 
 ### 7.2 180초 3-페이즈 열 정상 상태 & SoC 전력 공유 (`roofline/thermal_sustained_bench.m`)
@@ -240,3 +240,8 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 - 전력 표본이 조건당 5개 미만이면 P2는 판정하지 않는다.
 - 결과와 관계없이 재실행하거나 실행을 골라내지 않는다. 예외는 전원 분리, 스왑 증가, 프로그램 오류, 수집 중단뿐이며, 이때는 이유를 적고 4회 전체를 다시 잰다. 발열 경고는 이 실험의 관찰 대상이므로 제외 사유가 아니다.
 - **해석 범위**: 클럭 저하로 판정돼도 전력 예산 때문인지 온도 때문인지는 구분하지 못한다. 전력과 `thermal_pressure`는 기술 통계로만 보고한다.
+
+### 9.4 결과 (`thermx_r1~r4`, 커밋 `60ec171`, `git_dirty=false`)
+- **P1: 재현** (`Q12` `0.780~0.800`, `Q11` `0.807~0.825`).
+- **P2: GPU 클럭 저하에 부합** (`F` `0.794~0.834`, 클럭 기여율 `0.81~0.93`; 점유율 기여율 `0.08~0.19`). 전력 예산과 온도는 구분하지 못한다.
+- 4회 모두 `AC Power`, 스왑 변화 없음, 조건당 전력 표본 8~9개. 제외하거나 다시 잰 실행은 없다.

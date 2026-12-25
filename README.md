@@ -87,13 +87,13 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
   - `bg_e6_stream` (`BACKGROUND` 6T 스트리밍): `32KB~4MB` 변화 `-0.6% ~ +1.4%`, `16MB` `+10.7%`, **`32MB` `31.57 → 63.54 ns (+101.3%)`**. 즉 QoS 격리는 L2에 들어가는 작업셋까지만 유효하고, DRAM 영역은 보호되지 않는다 (`32MB` 반복: `full_ext` `+156%`, `v3` `+189% / +128% / +102%`, `pm_v3` `+3%`, 클린 `v4` `+47% / +16% / +49%`. 9회 모두 증가했지만 크기는 `+3~+189%`로 편차가 커서 배율은 인용할 수 없음).
   - `bg_p4_stream` (`USER_INITIATED` 4T 스트리밍): `80KB` `+71.2%`, `16MB` **`7.43 → 166.14 ns (+2135.7%)`**, `32MB` `31.57 → 165.88 ns (+425.5%)`.
 
-## 5. 독립 반복 재현성 (`N=3`, `v4_r1~r3`) & 180초 열/전력 부하 (`thermal_v3`)
+## 5. 독립 반복 재현성 (`N=3`, `v4_r1~r3`) & 60초 연속 열/전력 부하 (`thermx_r1~r4`)
 
 - 재현성(기준, 클린 커밋): [reproducibility_and_thermal_v4.md](m6-arch-bench/results/reproducibility_and_thermal_v4.md) / [reproducibility_v4.csv](m6-arch-bench/results/reproducibility_v4.csv) (`git_commit=8351f54`, `git_dirty=false`)
 - 열 부하와 이전 반복(`v3`): [reproducibility_and_thermal_v3.md](m6-arch-bench/results/reproducibility_and_thermal_v3.md) / [reproducibility_v3.csv](m6-arch-bench/results/reproducibility_v3.csv)
 - `v3` 메타데이터: `git_commit=ee503a0`, `AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
 
-- **절차 위반 고지**: [PLAN.md](m6-arch-bench/PLAN.md) 7.1은 클린 커밋 실행을 요구하지만 `v3_r1~r3`와 `thermal_v3`는 `git_dirty=true`에서 실행됐다. 네 벤치는 클린 커밋에서 `v4_r1~r3`로 다시 쟀고, **`thermal_v3`만 재측정되지 않았다**. 3절과 NEON 피크의 기준값은 `clean_r1~r3`이며, 커밋 전 예비 측정 `audit_r1~r3`도 보존한다.
+- **절차 위반 고지**: [PLAN.md](m6-arch-bench/PLAN.md) 7.1은 클린 커밋 실행을 요구하지만 `v3_r1~r3`와 `thermal_v3`는 `git_dirty=true`에서 실행됐다. 네 벤치는 클린 커밋에서 `v4_r1~r3`로 다시 쟀고, 열 부하는 클린 커밋에서 교차 설계 `thermx_r1~r4`로 다시 쟀다. 3절과 NEON 피크의 기준값은 `clean_r1~r3`이며, 커밋 전 예비 측정 `audit_r1~r3`도 보존한다.
 
 ### 핵심 지표 재현성 (중앙값·변동계수 CV%)
 | Metric | Mean (`v4`) | Std | CV (%) | `v3` CV (%) |
@@ -121,18 +121,26 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 - 28개 지표 중 버그로 무효였던 SGEMM 병렬 2개를 빼면, `v4` 평균은 26개 중 24개가 `v3` 대비 `±5%` 이내다. 예외는 `v3`에서 스파이크가 있던 `bg_e6_stream 16MB`(`-29.2%`)와 `gpu_fp32_fma_peak`(`+9.1%`)이다.
 - `v3`의 `bg_e6_stream 16MB` CV `43.88%`는 1회 스파이크 때문이었고 `v4`에서는 재현되지 않았다. 반대로 `sweep UI T=6`은 `v4_r3`만 `485 GF/s`로 높아 CV가 커졌다.
 
-### 180초 연속 부하 열 안정성 & SoC 전력 예산 공유 (`thermal_v3`)
-![Apple M6 Sustained Thermal & SoC Power-Budget Behavior (v3)](m6-arch-bench/results/thermal_sustained_v3.png)
+### 60초 연속 부하: 동시 실행 시 GPU 클럭 저하 (`thermx_r1~r4`, 교차 설계 4회)
 
-| Phase | Device | Burst Med (GF/s) | Tail Med (GF/s) | Tail/Burst | Combined/Solo |
-| --- | --- | --- | --- | --- | --- |
-| `cpu_12t_neon_solo` (60s) | CPU 12T | `700.2` | `689.7` | **`98.5%`** | `N/A` |
-| `gpu_mps_fp32_solo` (60s) | Metal GPU | `4633.9` | `4679.1` | **`101.0%`** | `N/A` |
-| `soc_combined_cpu12t_gpu` (60s) | CPU 12T | `618.9` | `602.3` | `97.3%` | **`87.3%`** |
-| `soc_combined_cpu12t_gpu` (60s) | Metal GPU | `4409.3` | `3552.6` | **`80.6%`** | **`75.9%`** |
+- 상세: [thermal_xover_thermx.md](m6-arch-bench/results/thermal_xover_thermx.md) (`git_commit=60ec171`, `git_dirty=false`, `AC Power`, 스왑 변화 없음). 조건 순서를 실행마다 바꾸고 `powermetrics`를 1초 간격으로 동시 수집했다. 판정 기준은 [PLAN.md](m6-arch-bench/PLAN.md) 9절에 측정 전에 고정했다.
 
-- 단독 60초 부하에서는 CPU(`98.5%`)·GPU(`101.0%`) 모두 사실상 스로틀링이 없음.
-- 그러나 **메모리 접근이 없는 12T CPU 레지스터 FMA**와 GPU `N=2048` FP32 GEMM을 동시에 60초 가동하면, **`sec 9`~`sec 31` 구간에서 CPU가 `517.3~559.7 GF/s`로 일시 저하된 뒤 `sec 51~59`에 `~602 GF/s` (`87.3%`)로 회복하는 동안 GPU는 `3552.6 GF/s` (`75.9%`)로 낮아지는 변화**가 관측됨. SoC 열/전력 예산 공유와 부합하지만 **원인은 미규명**이다 *(단일 실행, 고정 페이즈 순서, `thermal_v3` 구간 전력·클럭 미수집)*.
+| 마지막 10초, 4회 최소~최대 | GPU 단독 | GPU + CPU 12T | GPU + CPU 11T |
+| --- | --- | --- | --- |
+| GPU 처리량 (GF/s) | `4598~4855` | `3679~3788` | `3795~3917` |
+| GPU 단독 대비 | `1.00` | **`0.780~0.800`** | **`0.807~0.825`** |
+| GPU 클럭 (MHz) | `1641~1735` | `1368~1377` | `1353~1401` |
+| GPU 점유율 | `1.00` | `0.96~0.98` | `0.99~1.00` |
+| GPU 전력 (W) | `18.8~20.8` | `11.5~12.0` | `11.6~12.7` |
+| CPU+GPU+ANE 합 (W) | `19.4~21.3` | `26.4~26.8` | `24.9~27.4` |
+
+- **저하 재현**: 메모리를 쓰지 않는 CPU 12T FMA와 동시에 돌리면 GPU `N=2048` FP32 GEMM이 4회 모두 단독의 `0.78~0.80배`로 떨어졌다. CPU도 단독의 `0.83~0.87배`가 된다.
+- **원인은 GPU 클럭 저하에 부합**: 처음 10초의 GPU 클럭은 `1731~1733 MHz`로 정상이지만 이후 약 `1370 MHz`까지 내려가며, 이것이 손실의 `81~93%`(로그 기준)를 설명한다.
+- 별도로 CPU 12T는 GPU 제출 스레드와 코어를 다퉈 GPU 점유율을 낮춘다(손실의 `8~19%`). CPU를 11T로 줄이면 이 부분만 회복된다.
+- **미규명**: 클럭이 전력 예산 때문에 내려가는지 온도 때문인지는 구분할 수 없다. 합산 전력은 시작 직후 약 `40 W`에서 약 `27 W`로 줄지만, `thermal_pressure`는 전 구간 `Nominal`이었다. 60초 이후의 정상 상태도 재지 않았다.
+- **단독 부하도 완전히 일정하지는 않다**: 마지막 10초/처음 5초 비율은 CPU 12T `0.94~0.95`, GPU `0.95~1.00`이다. GPU 단독은 앞선 부하로 데워진 뒤에 더 떨어졌다.
+- **전력 효율 (6~60초 연속 평균, 도메인 전력 기준)**: GPU MPS FP32 `235~238 GF/s/W`, CPU 12T NEON FMA(12-스트림) `28~34 GF/s/W`. DRAM 등은 포함되지 않는다. FP16은 재지 않았다.
+- *이전 1회 측정 `thermal_v3`(고정 순서, `git_dirty=true`)의 GPU `75.9%`는 방향은 같지만 위 4회 범위(`78.0~80.0%`) 밖이다. 원본과 그림([thermal_sustained_v3.png](m6-arch-bench/results/thermal_sustained_v3.png))은 보존한다.*
 
 ## 6. `sudo powermetrics` 하드웨어 Ground-Truth 교차 검증 (`pm_v3`, `Mac18,5`)
 
@@ -153,8 +161,8 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
   - 다른 PS 코어 활성 `<20%`인 순수 1C 표본 **30건** 전수가 **`cpu 6` (22건), `cpu 7` (8건)**에 집중됨 (전체 E 유휴 1C 필터 35건: `cpu 6` 25건, `cpu 7` 10건, `cpu 8..11`: 0건; 2C 쌍 `(6,7)` 단독 10건; 순수 1C 평균 **`3.23 W` @ `4762.9 MHz`**).
   - `par6_bg` 구간(`t=56..60s`)에서 PS 활성은 `cpu 6-7` 합계 약 1코어, E 활성은 `cpu 0-5` 합계 약 5코어로, 같은 `pm_v3` 실행의 L1D 지문(`t0` Super, `t1..t5` Efficiency)과 **계층별 스레드 수가 일치**한다. 스레드가 `cpu 6↔7`과 E 코어 사이를 옮겨 다녀 코어 단위 대응은 확인할 수 없다.
   - **판정기의 한계**: 초기 판정기는 `pm_v3`의 E 스레드 5개를 모두 `Performance`로 오판정했다. 기준선을 `≤64KB` 최댓값으로 바꾸고 비단조 곡선을 `Ambiguous`로 분리한 뒤 `v2`/`v3`/`pm_v3`의 `par6_bg` E 스레드 25개가 모두 맞지만, 이는 같은 데이터를 보고 고친 사후 수정이다. 수정 후 새로 잰 `v4`에서는 `par6_bg` 6개 스레드의 기대 배치(Super 1 + Efficiency 5)가 3회 모두 나왔고, `par6_ui` 18개 중 `Efficiency` 오판정은 없었다(15개 `Ambiguous`). 단 `v4`는 `powermetrics` 없이 측정했고, `occ2ui_def` 1건은 PS급 속도인데도 `Efficiency`로 나왔다. 이전 5개 실행의 `par6_ui`에서는 PS 코어에서 돈 것으로 보이는 스레드 30개 중 6개가 여전히 `Efficiency`로 나온다.
-  - **물리 클러스터 및 관측 합산 전력**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. 피크 도메인 합(`CPU 23.25 W + GPU 19.50 W = 42.74 W`) 대비 본 `pm_v3` 수집 구간의 `combined_power` 최댓값은 **`26.04 W`**(`coexec_pm_v3` `Exp 2C` 시점의 관측 하한; 하드웨어 절대 상한 자체는 `thermal_v3` `powermetrics` 미수집으로 미검증).
-  - **전력 효율(GF/s/W)은 산출하지 않는다**: 관측 피크는 500 ms 평균의 최댓값이라 더 짧은 커널의 전력 상한이 아니다. `pm_v3`의 총 실행 시간은 NEON 12T `743 ms`, MPS FP32 `70 ms`, FP16 `17 ms`(`N=2048`)로, 완전한 500 ms 창이 보장되는 `1000 ms`에 못 미친다.
+  - **물리 클러스터 및 관측 합산 전력**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. `pm_v3` 구간의 `combined_power` 최댓값은 `26.04 W`지만 이는 상한이 아니다. CPU와 GPU를 함께 최대로 돌린 `thermx`에서는 1초 평균 최대 `43.4 W`가 관측됐다.
+  - **`pm_v3`로는 전력 효율(GF/s/W)을 산출하지 않는다**: 관측 피크는 500 ms 평균의 최댓값이라 더 짧은 커널의 전력 상한이 아니다. `pm_v3`의 총 실행 시간은 NEON 12T `743 ms`, MPS FP32 `70 ms`, FP16 `17 ms`(`N=2048`)로, 완전한 500 ms 창이 보장되는 `1000 ms`에 못 미친다. 연속 부하로 잰 값은 5절에 있다. 초기 문서가 "보수적 하한"이라고 한 GPU FP32 `250.1`은 실제 연속 측정값 `235~238`보다 높아, 하한이 아니었음이 확인됐다.
 
 ## 빌드 및 재현 방법
 
@@ -178,5 +186,5 @@ python3 analysis/analyze_results.py --results-dir results --tag clean --out-dir 
 
 ## 알려진 한계 및 미검증 항목
 - 기본 비특권 CSV/JSONL 행의 `freq_mhz` / `power_mw`는 `N/A`(`null`)로 유지되며, 하드웨어 실측치는 별도 `sudo powermetrics` 동시 수집 리포트([powermetrics_validation_pm_v3.md](m6-arch-bench/results/powermetrics_validation_pm_v3.md))로 분리 검증함.
-- `powermetrics` 500 ms 샘플링 주기 특성상 1~3 ms 단발 커널의 단독 평균 전력은 분리되지 않으므로 `GF/s/W`는 `N/A`로 둠.
+- `powermetrics` 500 ms 샘플링 주기 특성상 1~3 ms 단발 커널의 단독 평균 전력은 분리되지 않으므로 `pm_v3`의 `GF/s/W`는 `N/A`로 둠.
 - `v2`/`v3`/`pm_v3` 실행은 GUI 상주 프로세스 상태에서 수행되었으며(`v3`/`pm_v3`는 `git_commit=ee503a0`, `git_dirty=true`), `par6_ui` 6T 동시 실행 시 `8 MB` 급등(`~84 ns`)은 6T 합산 `48 MB` 공유 L2 압박과 DTLB 경합이 혼재된 결과임.
