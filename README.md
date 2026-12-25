@@ -71,34 +71,42 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
   - `par6_bg_t1..t5` (5/6): **`10.4~10.5 GFLOP/s`**, **`96 KB` L1D 초과 급등** (`96 KB` `5.58~5.65` → `112 KB` `14.83~15.68 ns`, `Efficiency` 후보).
   - `par6_bg_t0` (1/6): **`112.1 GFLOP/s`**, **`128 KB` L1D 초과 급등** (`160 KB` `2.41 ns`, `20 MB` L2 급등 — 유휴 여유 시 1개 스레드 기회적 배치).
 - **간섭 원인 분해 (`USER_INTERACTIVE` 1T 전경)**:
-  - `bg_e6_stream` (`BACKGROUND` 6T 스트리밍): `32KB~4MB` 변화 `-0.6% ~ +1.4%`, `16MB` `+10.7%`, **`32MB` `31.57 → 63.54 ns (+101.3%)`**. 즉 QoS 격리는 L2에 들어가는 작업셋까지만 유효하고, DRAM 영역은 보호되지 않는다 (`32MB` 반복: `full_ext` `+156%`, `v3` `+189% / +128% / +102%`, `pm_v3` `+3%`로 편차가 큼).
+  - `bg_e6_stream` (`BACKGROUND` 6T 스트리밍): `32KB~4MB` 변화 `-0.6% ~ +1.4%`, `16MB` `+10.7%`, **`32MB` `31.57 → 63.54 ns (+101.3%)`**. 즉 QoS 격리는 L2에 들어가는 작업셋까지만 유효하고, DRAM 영역은 보호되지 않는다 (`32MB` 반복: `full_ext` `+156%`, `v3` `+189% / +128% / +102%`, `pm_v3` `+3%`, 클린 `v4` `+47% / +16% / +49%`. 9회 모두 증가했지만 크기는 `+3~+189%`로 편차가 커서 배율은 인용할 수 없음).
   - `bg_p4_stream` (`USER_INITIATED` 4T 스트리밍): `80KB` `+71.2%`, `16MB` **`7.43 → 166.14 ns (+2135.7%)`**, `32MB` `31.57 → 165.88 ns (+425.5%)`.
 
-## 5. 독립 반복 재현성 (`N=3`, `v3_r1~r3`) & 180초 열/전력 예산 공유 (`v3`)
+## 5. 독립 반복 재현성 (`N=3`, `v4_r1~r3`) & 180초 열/전력 부하 (`thermal_v3`)
 
-- 상세 분석: [reproducibility_and_thermal_v3.md](m6-arch-bench/results/reproducibility_and_thermal_v3.md) / [reproducibility_v3.csv](m6-arch-bench/results/reproducibility_v3.csv)
-- 메타데이터: `git_commit=ee503a0`, `AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
+- 재현성(기준, 클린 커밋): [reproducibility_and_thermal_v4.md](m6-arch-bench/results/reproducibility_and_thermal_v4.md) / [reproducibility_v4.csv](m6-arch-bench/results/reproducibility_v4.csv) (`git_commit=8351f54`, `git_dirty=false`)
+- 열 부하와 이전 반복(`v3`): [reproducibility_and_thermal_v3.md](m6-arch-bench/results/reproducibility_and_thermal_v3.md) / [reproducibility_v3.csv](m6-arch-bench/results/reproducibility_v3.csv)
+- `v3` 메타데이터: `git_commit=ee503a0`, `AC Power`, `low_power_mode=0`, `vm.swapusage` 시작·종료 `0.38 / 1024.00 MB` (`swaps=0`, 발열 경고 없음)
 
-- **절차 위반 고지**: [PLAN.md](m6-arch-bench/PLAN.md) 7.1은 클린 커밋 실행을 요구하지만 `v3_r1~r3`와 `thermal_v3`는 `git_dirty=true`에서 실행됐다. 따라서 실행 바이너리의 소스를 커밋만으로 특정할 수 없다. 3절과 NEON 피크의 기준값은 클린 커밋에서 다시 잰 `clean_r1~r3`이며, 커밋 전 예비 측정인 `audit_r1~r3`(`git_dirty=true`)도 보존한다.
+- **절차 위반 고지**: [PLAN.md](m6-arch-bench/PLAN.md) 7.1은 클린 커밋 실행을 요구하지만 `v3_r1~r3`와 `thermal_v3`는 `git_dirty=true`에서 실행됐다. 네 벤치는 클린 커밋에서 `v4_r1~r3`로 다시 쟀고, **`thermal_v3`만 재측정되지 않았다**. 3절과 NEON 피크의 기준값은 `clean_r1~r3`이며, 커밋 전 예비 측정 `audit_r1~r3`도 보존한다.
 
 ### 핵심 지표 재현성 (중앙값·변동계수 CV%)
-| Metric | Mean | Std | CV (%) |
-| --- | --- | --- | --- |
-| `dep_int_shiftxor (UI 1T)` | `0.631 ns` | `0.000` | **`0.04%`** |
-| `mps_sgemm FP32 (N=2048)` | `4868.2 GF/s` | `5.1` | **`0.10%`** |
-| `dep_fp32_fma (UI 1T)` | `0.654 ns` | `0.001` | **`0.18%`** |
-| `sweep UI T=2` | `214.5 GF/s` | `0.4` | **`0.19%`** |
-| `accelerate_sgemm_mt (N=2048)` | `2221.4 GF/s` | `8.3` | **`0.37%`** |
-| `coexec: solo GPU triad (256MB)` | `145.54 GB/s` | `0.57` | **`0.39%`** |
-| `sweep BG T=12` | `156.8 GF/s` | `0.7` | **`0.42%`** |
-| `accelerate_sgemm_par (T=12)` *(무효, 3절 참고)* | `1424.6 GF/s` | `10.2` | **`0.72%`** |
-| `mps_hgemm FP16 (N=2048)` | `20309.0 GF/s` | `161.6` | **`0.80%`** |
-| `neon_fp32_fma_peak (12T, 고정 작업량)` | `611.6 GF/s` | `5.0` | **`0.82%`** |
-| `chase_160KB (UI 1T)` | `2.443 ns` | `0.023` | **`0.94%`** |
-| `coexec: UI 6T + GPU combined` | `147.85 GB/s` | `1.49` | **`1.01%`** |
-| `gpu_stream_triad (128MB)` | `148.07 GB/s` | `2.12` | **`1.43%`** |
-| `mixed bg_p4_stream chase_16MB` | `156.33 ns` | `8.83` | **`5.65%`** |
-| `mixed bg_e6_stream chase_16MB` | `10.95 ns` | `4.80` | `43.88%` *(r3 16.49ns 스파이크)* |
+| Metric | Mean (`v4`) | Std | CV (%) | `v3` CV (%) |
+| --- | --- | --- | --- | --- |
+| `dep_int_shiftxor (UI 1T)` | `0.639 ns` | `0.015` | **`2.28%`** | `0.04%` |
+| `dep_fp32_fma (UI 1T)` | `0.661 ns` | `0.017` | **`2.52%`** | `0.18%` |
+| `chase_160KB (UI 1T)` | `2.426 ns` | `0.009` | **`0.36%`** | `0.94%` |
+| `chase_16MB (UI 1T)` | `7.403 ns` | `0.011` | **`0.15%`** | `1.25%` |
+| `sweep UI T=2` | `215.5 GF/s` | `1.0` | **`0.48%`** | `0.19%` |
+| `sweep UI T=6` | `447.9 GF/s` | `32.4` | **`7.22%`** | `1.89%` |
+| `sweep BG T=12` | `157.7 GF/s` | `1.0` | **`0.62%`** | `0.42%` |
+| `neon_fp32_fma_peak (12T, 고정 작업량)` | `610.2 GF/s` | `10.0` | **`1.64%`** | `0.82%` |
+| `accelerate_sgemm_mt (N=2048)` | `2210.4 GF/s` | `43.6` | **`1.97%`** | `0.37%` |
+| `accelerate_sgemm_par (T=12, N=1024)` | `1001.4 GF/s` | `82.7` | **`8.26%`** | 무효 |
+| `gpu_fp32_fma_peak` | `4341.5 GF/s` | `1.5` | **`0.04%`** | `2.98%` |
+| `gpu_fp16_fma_peak` | `8280.7 GF/s` | `1.9` | **`0.02%`** | `6.69%` |
+| `mps_sgemm FP32 (N=2048)` | `4870.1 GF/s` | `0.8` | **`0.02%`** | `0.10%` |
+| `mps_hgemm FP16 (N=2048)` | `20483.7 GF/s` | `26.7` | **`0.13%`** | `0.80%` |
+| `gpu_stream_triad (128MB)` | `147.04 GB/s` | `2.10` | **`1.42%`** | `1.43%` |
+| `coexec: solo GPU triad (256MB)` | `148.25 GB/s` | `0.09` | **`0.06%`** | `0.39%` |
+| `coexec: UI 6T + GPU combined` | `149.51 GB/s` | `0.12` | **`0.08%`** | `1.01%` |
+| `mixed bg_p4_stream chase_16MB` | `155.63 ns` | `0.68` | **`0.44%`** | `5.65%` |
+| `mixed bg_e6_stream chase_16MB` | `7.75 ns` | `0.19` | **`2.51%`** | `43.88%` |
+
+- 28개 지표 중 버그로 무효였던 SGEMM 병렬 2개를 빼면, `v4` 평균은 26개 중 24개가 `v3` 대비 `±5%` 이내다. 예외는 `v3`에서 스파이크가 있던 `bg_e6_stream 16MB`(`-29.2%`)와 `gpu_fp32_fma_peak`(`+9.1%`)이다.
+- `v3`의 `bg_e6_stream 16MB` CV `43.88%`는 1회 스파이크 때문이었고 `v4`에서는 재현되지 않았다. 반대로 `sweep UI T=6`은 `v4_r3`만 `485 GF/s`로 높아 CV가 커졌다.
 
 ### 180초 연속 부하 열 안정성 & SoC 전력 예산 공유 (`thermal_v3`)
 ![Apple M6 Sustained Thermal & SoC Power-Budget Behavior (v3)](m6-arch-bench/results/thermal_sustained_v3.png)
@@ -131,7 +139,7 @@ Apple M6 (32 GB Unified Memory, macOS 27.3.1)의 **3-계층 비대칭 CPU 토폴
 - **비특권 추론과의 대조 검증**:
   - 다른 PS 코어 활성 `<20%`인 순수 1C 표본 **30건** 전수가 **`cpu 6` (22건), `cpu 7` (8건)**에 집중됨 (전체 E 유휴 1C 필터 35건: `cpu 6` 25건, `cpu 7` 10건, `cpu 8..11`: 0건; 2C 쌍 `(6,7)` 단독 10건; 순수 1C 평균 **`3.23 W` @ `4762.9 MHz`**).
   - `par6_bg` 구간(`t=56..60s`)에서 PS 활성은 `cpu 6-7` 합계 약 1코어, E 활성은 `cpu 0-5` 합계 약 5코어로, 같은 `pm_v3` 실행의 L1D 지문(`t0` Super, `t1..t5` Efficiency)과 **계층별 스레드 수가 일치**한다. 스레드가 `cpu 6↔7`과 E 코어 사이를 옮겨 다녀 코어 단위 대응은 확인할 수 없다.
-  - **판정기의 한계**: 초기 판정기는 `pm_v3`의 E 스레드 5개를 모두 `Performance`로 오판정했다. 기준선을 `≤64KB` 최댓값으로 바꾸고 비단조 곡선을 `Ambiguous`로 분리한 뒤 `v2`/`v3`/`pm_v3`의 `par6_bg` E 스레드 25개가 모두 맞지만, 이는 같은 데이터를 보고 고친 사후 수정이다. `par6_ui`에서는 PS 코어에서 돈 스레드 30개 중 6개가 여전히 `Efficiency`로 나온다.
+  - **판정기의 한계**: 초기 판정기는 `pm_v3`의 E 스레드 5개를 모두 `Performance`로 오판정했다. 기준선을 `≤64KB` 최댓값으로 바꾸고 비단조 곡선을 `Ambiguous`로 분리한 뒤 `v2`/`v3`/`pm_v3`의 `par6_bg` E 스레드 25개가 모두 맞지만, 이는 같은 데이터를 보고 고친 사후 수정이다. 수정 후 새로 잰 `v4`에서는 `par6_bg` 6개 스레드의 기대 배치(Super 1 + Efficiency 5)가 3회 모두 나왔고, `par6_ui` 18개 중 `Efficiency` 오판정은 없었다(15개 `Ambiguous`). 단 `v4`는 `powermetrics` 없이 측정했고, `occ2ui_def` 1건은 PS급 속도인데도 `Efficiency`로 나왔다. 이전 5개 실행의 `par6_ui`에서는 PS 코어에서 돈 것으로 보이는 스레드 30개 중 6개가 여전히 `Efficiency`로 나온다.
   - **물리 클러스터 및 관측 합산 전력**: `powermetrics`는 M6를 6코어 통합 **`PS-Cluster` (`1440–4788 MHz`, 20 DVFM states)** + 6코어 **`E-Cluster` (`972–2940 MHz`, 7 DVFM states)**로 보고함. 피크 도메인 합(`CPU 23.25 W + GPU 19.50 W = 42.74 W`) 대비 본 `pm_v3` 수집 구간의 `combined_power` 최댓값은 **`26.04 W`**(`coexec_pm_v3` `Exp 2C` 시점의 관측 하한; 하드웨어 절대 상한 자체는 `thermal_v3` `powermetrics` 미수집으로 미검증).
   - **전력 효율(GF/s/W)은 산출하지 않는다**: 관측 피크는 500 ms 평균의 최댓값이라 더 짧은 커널의 전력 상한이 아니다. `pm_v3`의 총 실행 시간은 NEON 12T `743 ms`, MPS FP32 `70 ms`, FP16 `17 ms`(`N=2048`)로, 완전한 500 ms 창이 보장되는 `1000 ms`에 못 미친다.
 

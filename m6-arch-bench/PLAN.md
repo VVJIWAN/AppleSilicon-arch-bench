@@ -155,7 +155,7 @@ macOS Apple Silicon 환경은 Linux의 `taskset`/`sched_setaffinity` 같은 하�
 
 ### 7.1 독립 반복 재현성 (`N=3` CV%)
 - 클린 소스 커밋(`git_status -uno`)에서 `--suite all` 전체 4개 바이너리를 독립 프로세스로 3회(`v3_r1`, `v3_r2`, `v3_r3`) 연속 실행한다.
-- **실제 이행**: `v3_r1~r3`는 `git_dirty=true`에서 실행되어 클린 커밋 조건을 지키지 못했다.
+- **실제 이행**: `v3_r1~r3`는 `git_dirty=true`에서 실행되어 클린 커밋 조건을 지키지 못했다. 이후 커밋 `8351f54`(`git_dirty=false`)에서 `v4_r1~r3`로 다시 측정했다. 7.2의 열 부하는 재측정하지 않았다.
 - [analyze_reproducibility_and_thermal.py](analysis/analyze_reproducibility_and_thermal.py)로 28개 핵심 지표의 `mean`, `median`, `std`, `cv_pct`를 산출한다.
 
 ### 7.2 180초 3-페이즈 열 정상 상태 & SoC 전력 공유 (`roofline/thermal_sustained_bench.m`)
